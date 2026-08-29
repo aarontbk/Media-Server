@@ -10,6 +10,7 @@ services:
       - ./config/jellyfin:/config
       - /mnt/HDD4TB/Media/TV:/data/tvshows
       - /mnt/HDD4TB/Media/Movies:/data/movies
+      - /mnt/HDD4TB/Media/Anime:/data/anime
     ports:
       - 8096:8096
     restart: unless-stopped
@@ -66,6 +67,7 @@ services:
       - ./config/sonarr:/config
       - /mnt/HDD4TB/Media/TV:/tv
       - /mnt/HDD4TB/Media/Downloads:/downloads
+      - /mnt/HDD4TB/Media/Anime:/anime
     ports:
       - 8989:8989
     restart: unless-stopped
