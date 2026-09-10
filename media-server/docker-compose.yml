@@ -6,6 +6,15 @@ services:
       - PUID=1000
       - PGID=1000
       - TZ=Auto
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     volumes:
       - ./config/jellyfin:/config
       - /mnt/HDD4TB/Media/TV:/data/tvshows
@@ -122,6 +131,15 @@ services:
       - PGID=1000
       - TZ=Auto
       - VERSION=docker
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     volumes:
       - ./config/plex:/config
       - /mnt/HDD4TB/Media/Movies:/movies
