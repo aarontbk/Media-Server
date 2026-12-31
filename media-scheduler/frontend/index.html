@@ -1,294 +1,744 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="dark">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Media Scheduler - Shabbat & TV Automation</title>
-    <link rel="stylesheet" href="/static/style.css">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Media Scheduler</title>
+    <link rel="icon" type="image/png" href="/static/logo.png">
+    <link rel="shortcut icon" type="image/png" href="/favicon.ico">
+    <link rel="apple-touch-icon" href="/static/logo.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        canvas: '#090a0f',
+                        surface: '#11131a',
+                        'surface-hover': '#161922',
+                        elevated: '#1a1d27',
+                        'elevated-hover': '#222634',
+                        accent: {
+                            DEFAULT: '#6366f1',
+                            hover: '#4f46e5',
+                            muted: 'rgba(99, 102, 241, 0.12)',
+                            border: 'rgba(99, 102, 241, 0.35)',
+                        },
+                        border: {
+                            subtle: 'rgba(255, 255, 255, 0.08)',
+                            muted: 'rgba(255, 255, 255, 0.15)',
+                        }
+                    },
+                    fontFamily: {
+                        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
+                    }
+                }
+            }
+        }
+    </script>
+    <link rel="stylesheet" href="/static/style.css?v=1.3.0">
 </head>
-<body>
-    <!-- Top Header -->
-    <header class="app-header">
-        <div class="header-container">
-            <div class="brand">
-                <span class="brand-icon">📺</span>
-                <span class="brand-name">Media Scheduler</span>
+<body class="bg-[#090a0f] text-slate-100 min-h-screen font-sans antialiased selection:bg-indigo-500 selection:text-white">
+    <!-- Everything behind the dialogs; made inert while one is open -->
+    <div id="appShell" class="min-h-screen flex flex-col">
+
+    <!-- Top Studio Header -->
+    <header class="sticky top-0 z-40 bg-[#090a0f]/90 backdrop-blur-xl border-b border-white/[0.08]">
+        <div class="max-w-7xl mx-auto px-4 py-2 sm:h-14 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-4 gap-y-2">
+
+            <!-- Brand -->
+            <div class="flex items-center gap-3">
+                <img src="/static/logo.png" alt="" width="28" height="28" class="w-7 h-7 object-contain">
+                <h1 class="brand-name text-sm font-semibold tracking-tight text-white">Media Scheduler</h1>
             </div>
-            
-            <div class="header-actions">
-                <button class="status-pill" id="tvStatusPill" title="Click to view TV connection details">
-                    <span class="status-dot" id="headerStatusDot"></span>
-                    <span class="status-label" id="headerStatusLabel">Checking TV...</span>
+
+            <!-- Navigation: its own row on phones -->
+            <nav class="order-3 sm:order-none w-full sm:w-auto flex items-center bg-[#11131a] p-1 rounded-full border border-white/[0.08]" aria-label="Views">
+                <button class="nav-pill view-tab active flex-1 sm:flex-none px-3.5 py-1 text-xs font-medium rounded-full transition" data-view="browser" aria-current="page">Library</button>
+                <button class="nav-pill view-tab flex-1 sm:flex-none px-3.5 py-1 text-xs font-medium rounded-full transition" data-view="playlists">Playlists <span class="nav-badge hidden" id="playlistsCountBadge">0</span></button>
+                <button class="nav-pill view-tab flex-1 sm:flex-none px-3.5 py-1 text-xs font-medium rounded-full transition" data-view="timeline">Schedule <span class="nav-badge hidden" id="pendingCountBadge">0</span></button>
+            </nav>
+
+            <!-- Hardware Status & Settings -->
+            <div class="flex items-center gap-2">
+                <button class="flex items-center gap-2 px-3 py-1 text-xs font-medium text-slate-300 bg-[#11131a] hover:bg-[#161922] border border-white/[0.08] rounded-full transition-colors whitespace-nowrap" id="tvStatusPill" title="TV status">
+                    <span class="w-2 h-2 rounded-full bg-slate-500 transition-colors status-led" id="headerStatusDot"></span>
+                    <span id="headerStatusLabel">Checking TV...</span>
                 </button>
-                <button class="icon-btn" id="openSettingsBtn" title="TV & Server Settings">
-                    <span>⚙️</span>
+                <button class="px-3 py-1 text-xs font-medium text-slate-300 bg-[#11131a] hover:bg-[#161922] hover:text-white border border-white/[0.08] rounded-full transition-colors" id="openSettingsBtn">
+                    Settings
                 </button>
             </div>
         </div>
+        <div class="connection-bar hidden" id="connectionBar" role="alert"><span class="spinner"></span><span id="connectionText"></span></div>
     </header>
 
-    <!-- Setup Notice Banner (hidden when configured) -->
-    <div class="setup-banner hidden" id="setupBanner">
-        <div class="banner-content">
-            <span class="banner-icon">⚡</span>
-            <div class="banner-text">
-                <strong id="bannerTitle">Setup Required:</strong>
-                <span id="bannerMsg">Configure your TV IP address and Jellyfin connection to start scheduling.</span>
+    <!-- Banners -->
+    <div class="banner problem hidden" id="healthBanner" role="alert">
+        <div class="banner-inner"><div id="healthBannerText"></div></div>
+    </div>
+    <div class="banner hidden" id="tvMoveBanner" role="status">
+        <div class="banner-inner">
+            <div id="tvMoveText"></div>
+            <div class="banner-actions">
+                <button class="btn btn-primary" id="tvMoveUseBtn">Use this address</button>
+                <button class="btn btn-secondary" id="tvMoveDismissBtn">Not now</button>
             </div>
-            <button class="btn btn-sm btn-primary" id="bannerActionBtn">Configure Now</button>
+        </div>
+    </div>
+    <div class="banner hidden" id="setupBanner">
+        <div class="banner-inner">
+            <div><strong>Setup needed.</strong> <span id="bannerMsg"></span></div>
+            <button class="btn btn-primary" id="bannerActionBtn">Open Settings</button>
         </div>
     </div>
 
-    <!-- Main Content Container -->
-    <main class="app-main">
+    <!-- Main Workspace -->
+    <main class="max-w-7xl mx-auto px-4 py-6 flex-1 w-full">
         
-        <!-- Navigation Tabs: Browse / Timeline -->
-        <nav class="view-nav">
-            <button class="view-tab active" data-view="browser">
-                <span>🎬</span> Library & Search
-            </button>
-            <button class="view-tab" data-view="timeline">
-                <span>⏱️</span> Scheduled Jobs
-                <span class="tab-badge hidden" id="pendingCountBadge">0</span>
-            </button>
-        </nav>
-
         <!-- VIEW 1: Media Browser -->
         <section class="view-section active" id="browserView">
             
-            <!-- Search & Filters -->
-            <div class="browser-controls">
-                <div class="search-box">
-                    <span class="search-icon">🔍</span>
-                    <input type="text" id="searchInput" placeholder="Search movies, TV shows..." autocomplete="off" autocorrect="off">
-                    <button class="clear-search-btn hidden" id="clearSearchBtn">✕</button>
+            <!-- Controls Bar: Search & Category Filter Pills -->
+            <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 mb-6">
+                
+                <!-- Search Input -->
+                <div class="relative flex-1 max-w-md">
+                    <input type="text" class="w-full bg-[#11131a] border border-white/[0.08] focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/30 rounded-lg pl-3.5 pr-10 py-2 text-xs text-white placeholder-slate-500 outline-none transition" id="searchInput" aria-label="Search the library" enterkeyhint="search" placeholder="Search movies, TV shows, anime..." autocomplete="off">
+                    <button class="absolute right-0 top-1/2 -translate-y-1/2 w-10 h-10 text-slate-400 hover:text-white text-xs hidden" id="clearSearchBtn" aria-label="Clear search">✕</button>
                 </div>
                 
-                <div class="filter-chips">
-                    <button class="chip active" data-type="Movie,Series">All</button>
-                    <button class="chip" data-type="Series">TV Shows</button>
-                    <button class="chip" data-type="Movie">Movies</button>
-                    <button class="chip-refresh" id="refreshMediaBtn" title="Reload library">↻</button>
+                <!-- Category Filter Pills -->
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <button class="filter-chip active px-3 py-1.5 text-xs font-medium rounded-md border border-white/[0.08] text-slate-400 hover:text-white transition" data-type="Movie,Series" data-category="" aria-pressed="true">All</button>
+                    <button class="filter-chip px-3 py-1.5 text-xs font-medium rounded-md border border-white/[0.08] text-slate-400 hover:text-white transition" data-type="Series" data-category="" aria-pressed="false">TV Shows &amp; Anime</button>
+                    <button class="filter-chip px-3 py-1.5 text-xs font-medium rounded-md border border-white/[0.08] text-slate-400 hover:text-white transition" data-type="Movie" data-category="" aria-pressed="false">Movies</button>
+                    <button class="px-2.5 py-1.5 text-xs font-medium rounded-md border border-white/[0.08] text-slate-400 hover:text-white hover:bg-white/[0.05] transition" id="refreshMediaBtn" title="Reload library">
+                        Refresh
+                    </button>
                 </div>
             </div>
+
+            <h2 class="sr-only" tabindex="-1">Library</h2>
 
             <!-- Media Grid -->
-            <div class="media-container" id="mediaContainer">
-                <div class="loading-state">
-                    <div class="spinner"></div>
-                    <p>Loading your Jellyfin library...</p>
-                </div>
+            <div class="media-container" id="mediaContainer"></div>
+            <div class="hidden flex flex-col items-center gap-2 pt-6" id="loadMoreWrap">
+                <button class="btn btn-secondary px-6" id="loadMoreBtn">Load more</button>
+                <p class="text-xs text-slate-400" id="libraryCount" role="status"></p>
             </div>
 
-            <!-- Series Drill-Down View (Inside Browser) -->
-            <div class="series-drilldown hidden" id="seriesView">
-                <div class="drilldown-header">
-                    <button class="back-btn" id="backToLibraryBtn">
-                        <span>←</span> Back to Library
+            <!-- Series Drill-Down View -->
+            <div class="series-drilldown hidden space-y-6" id="seriesView">
+                <div>
+                    <button class="px-3 py-1.5 text-xs font-medium rounded-md bg-[#11131a] hover:bg-[#161922] text-slate-300 border border-white/[0.08] transition" id="backToLibraryBtn">
+                        ← Back to Library
                     </button>
                 </div>
 
-                <div class="series-hero" id="seriesHero">
+                <div class="series-hero bg-[#11131a] border border-white/[0.08] rounded-xl p-5" id="seriesHero">
                     <!-- Populated dynamically -->
                 </div>
 
-                <div class="seasons-slider" id="seasonsSlider">
+                <div class="flex flex-wrap gap-1.5" id="seasonsSlider">
                     <!-- Season buttons -->
                 </div>
 
-                <div class="episodes-list" id="episodesList">
-                    <!-- Episode cards -->
+                <div class="flex flex-col gap-2" id="episodesList">
+                    <!-- Episode rows -->
                 </div>
             </div>
         </section>
 
-        <!-- VIEW 2: Schedule Timeline -->
-        <section class="view-section" id="timelineView">
-            <div class="section-title-row">
-                <h2>Scheduled Playback Timeline</h2>
-                <button class="btn btn-secondary btn-sm" id="refreshTimelineBtn">↻ Refresh</button>
-            </div>
-            
-            <p class="section-subtitle">Playback triggers automatically at the scheduled time with automatic TV wake-up.</p>
+        <!-- VIEW 2: Playlists View -->
+        <section class="view-section hidden" id="playlistsView">
+            <div id="playlistsMainContainer" class="space-y-6">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h2 class="text-lg font-semibold text-white tracking-tight" tabindex="-1">Playlists</h2>
+                        <p class="text-xs text-slate-400 mt-0.5">Play several movies or episodes one after another.</p>
+                    </div>
+                    <button class="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-md transition shadow-sm" id="openCreatePlaylistBtn">
+                        Create Playlist
+                    </button>
+                </div>
 
-            <div class="timeline-list" id="timelineList">
-                <!-- Timeline items -->
-            </div>
-
-            <div class="empty-state hidden" id="emptyTimelineState">
-                <div class="empty-icon">📅</div>
-                <h3>No Scheduled Playback</h3>
-                <p>Select a movie or TV show episode from the Library to set up automatic playback.</p>
-                <button class="btn btn-primary" id="goToLibraryBtn">Browse Library</button>
-            </div>
-        </section>
-    </main>
-
-    <!-- Schedule Modal / Drawer -->
-    <div class="modal-overlay hidden" id="scheduleModal">
-        <div class="modal-card">
-            <div class="modal-header">
-                <h3 id="scheduleModalTitle">Schedule Playback</h3>
-                <button class="modal-close-btn" id="closeScheduleModal">✕</button>
-            </div>
-
-            <div class="modal-body">
-                <!-- Selected Media Summary -->
-                <div class="selected-media-card" id="modalMediaCard">
+                <div class="playlists-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" id="playlistsGrid">
                     <!-- Populated dynamically -->
                 </div>
 
-                <!-- Timing Selection -->
-                <div class="form-section">
-                    <label class="form-label" for="scheduleDatetime">Select Playback Time</label>
-                    <input type="datetime-local" class="form-input" id="scheduleDatetime">
-                    
-                    <div class="preset-times">
-                        <span class="preset-label">Quick Presets:</span>
-                        <div class="preset-buttons">
-                            <button class="btn-preset" data-offset="15">+15 min</button>
-                            <button class="btn-preset" data-offset="30">+30 min</button>
-                            <button class="btn-preset" data-preset="tonight-20">Tonight 20:00</button>
-                            <button class="btn-preset" data-preset="tonight-21">Tonight 21:30</button>
-                        </div>
+                <div class="empty-state hidden py-16 text-center text-slate-400 space-y-3" id="emptyPlaylistsState">
+                    <h3 class="text-sm font-semibold text-white">No playlists yet</h3>
+                    <p class="text-xs max-w-sm mx-auto">Create a playlist or click "Add to Playlist" on any media item in your library.</p>
+                    <button class="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-md transition" id="createFirstPlaylistBtn">Create Playlist</button>
+                </div>
+            </div>
+
+            <!-- Playlist Detail / Items View -->
+            <div class="playlist-detail-view hidden space-y-5" id="playlistDetailView">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <button class="px-3 py-1.5 text-xs font-medium rounded-md bg-[#11131a] hover:bg-[#161922] text-slate-300 border border-white/[0.08] transition" id="backToPlaylistsBtn">
+                        ← Back to Playlists
+                    </button>
+                    <div class="flex items-center gap-2">
+                        <button class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-md transition" id="openAddItemsToPlaylistBtn">Add Media</button>
+                        <button class="px-3 py-1.5 bg-[#11131a] hover:bg-[#161922] text-slate-300 text-xs font-medium rounded-md border border-white/[0.08] transition" id="editPlaylistInfoBtn">Edit Info</button>
+                        <button class="px-3 py-1.5 text-rose-400 hover:bg-rose-500/10 text-xs font-medium rounded-md border border-rose-500/20 transition" id="deletePlaylistBtn">Delete</button>
                     </div>
                 </div>
 
-                <!-- Wake-up Notice -->
-                <div class="info-card">
-                    <span class="info-icon">💡</span>
-                    <p>The scheduler will connect via ADB 30 seconds before start time to wake your TCL TV screen and launch Jellyfin.</p>
+                <div class="playlist-hero bg-[#11131a] border border-white/[0.08] rounded-xl p-5 space-y-2" id="playlistHero">
+                    <!-- Title, Description, Total Duration -->
+                </div>
+
+                <div class="flex items-center gap-2.5 pt-2">
+                    <button class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-md transition" id="schedulePlaylistBtn">Schedule Playlist</button>
+                    <button class="px-4 py-2 bg-[#1a1d27] hover:bg-[#222634] text-slate-200 text-xs font-medium rounded-md border border-white/[0.08] transition" id="playPlaylistNowBtn">Play on TV</button>
+                </div>
+
+                <div class="pt-4 border-t border-white/[0.08]">
+                    <h3 class="text-xs font-semibold text-slate-300 uppercase tracking-wider mb-3">Plays in this order</h3>
+                    <div class="mb-3" id="playlistCheckNote"></div>
+                    <div class="playlist-items-list space-y-2" id="playlistItemsList">
+                        <!-- Items in sequence -->
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- VIEW 3: Schedule Timeline -->
+        <section class="view-section hidden space-y-6" id="timelineView">
+            <div class="flex items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-lg font-semibold text-white tracking-tight" tabindex="-1">Schedule</h2>
+                    <p class="text-xs text-slate-400 mt-0.5">Wakes the TV, plays, then turns the TV off.</p>
+                    <p class="text-xs text-slate-400 mt-0.5 hidden" id="timelineTzNote"></p>
+                </div>
+                <button class="px-3 py-1.5 bg-[#11131a] hover:bg-[#161922] text-slate-300 text-xs font-medium rounded-md border border-white/[0.08] transition" id="refreshTimelineBtn">Refresh</button>
+            </div>
+
+            <div class="sr-only" id="runStatusLive" role="status" aria-live="polite"></div>
+
+            <div class="note bad hidden space-y-2" id="runAlert" role="alert">
+                <div>
+                    <strong class="block text-sm text-white" id="runAlertTitle"></strong>
+                    <span class="text-xs" id="runAlertText"></span>
+                </div>
+                <div class="flex gap-2">
+                    <button class="btn btn-primary" id="runAlertRetryBtn">Try again</button>
+                    <button class="btn btn-secondary" id="runAlertDismissBtn">Dismiss</button>
                 </div>
             </div>
 
-            <div class="modal-footer">
-                <button class="btn btn-secondary" id="instantPlayBtn">⚡ Play Now</button>
-                <button class="btn btn-primary" id="confirmScheduleBtn">📅 Schedule Job</button>
-            </div>
-        </div>
+            <div id="timelineState"></div>
+
+            <section class="hidden" id="nowPlayingSection" aria-labelledby="nowPlayingTitle">
+                <div class="section-head"><h3 class="section-title" id="nowPlayingTitle">Now playing</h3></div>
+                <div class="job-list" id="nowPlayingList"></div>
+            </section>
+
+            <section class="hidden" id="upcomingSection" aria-labelledby="upcomingTitle">
+                <div class="section-head"><h3 class="section-title" id="upcomingTitle">Upcoming</h3></div>
+                <p class="note warn mb-2.5 hidden" id="upcomingTvNote"></p>
+                <div class="job-list" id="upcomingList"></div>
+            </section>
+
+            <section class="hidden" id="finishedSection" aria-labelledby="finishedTitle">
+                <div class="section-head">
+                    <h3 class="section-title" id="finishedTitle">Finished</h3>
+                    <button class="btn btn-link" id="clearFinishedBtn">Clear all</button>
+                </div>
+                <div class="job-list" id="finishedList"></div>
+                <button class="btn btn-link mt-2 hidden" id="finishedMoreBtn">Show all</button>
+            </section>
+
+            <section id="historySection" aria-labelledby="historyTitle">
+                <div class="section-head">
+                    <h3 class="section-title" id="historyTitle">History</h3>
+                    <div class="flex gap-1.5">
+                        <button class="choice-btn px-3 flex-none" id="historyAllBtn" aria-pressed="true">All</button>
+                        <button class="choice-btn px-3 flex-none" id="historyProblemsBtn" aria-pressed="false">Problems only</button>
+                    </div>
+                </div>
+                <ul class="history-list hidden" id="historyList"></ul>
+                <div id="historyState"></div>
+                <button class="btn btn-link mt-2 hidden" id="historyMoreBtn">Show all</button>
+            </section>
+        </section>
+    </main>
     </div>
 
-    <!-- Settings & TV Setup Modal -->
-    <div class="modal-overlay hidden" id="settingsModal">
-        <div class="modal-card modal-lg">
-            <div class="modal-header">
-                <h3>⚙️ TV & Server Settings</h3>
-                <button class="modal-close-btn" id="closeSettingsModal">✕</button>
+    <!-- Schedule Modal (Create & Edit) -->
+    <div class="modal-overlay fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 hidden" id="scheduleModal">
+        <div class="modal-panel bg-[#11131a] border border-white/[0.12] rounded-xl w-full max-w-md overflow-y-auto shadow-2xl flex flex-col" role="dialog" aria-modal="true" aria-labelledby="scheduleModalTitle" tabindex="-1">
+            
+            <div class="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+                <h2 class="text-sm font-semibold text-white" id="scheduleModalTitle">Schedule Playback</h2>
+                <button class="icon-btn" id="closeScheduleModal" aria-label="Close">✕</button>
             </div>
 
-            <!-- Settings Tabs -->
-            <div class="settings-tabs">
-                <button class="settings-tab active" data-tab="tv-tab">📺 Android TV (ADB)</button>
-                <button class="settings-tab" data-tab="jellyfin-tab">🍇 Jellyfin Server</button>
-            </div>
-
-            <div class="modal-body">
-                
-                <!-- TAB 1: Android TV Connection -->
-                <div class="settings-panel active" id="tv-tab">
-                    
-                    <!-- Live ADB Status Box -->
-                    <div class="adb-status-box" id="adbStatusBox">
-                        <div class="status-box-header">
-                            <div class="status-indicator">
-                                <span class="status-dot" id="adbBoxDot"></span>
-                                <strong id="adbBoxTitle">Checking TV Status...</strong>
-                            </div>
-                            <button class="btn btn-sm btn-secondary" id="refreshAdbStatusBtn">↻ Check</button>
-                        </div>
-                        <p class="status-box-msg" id="adbBoxMessage">Connecting to TV...</p>
-
-                        <!-- Special Action Area for 'unauthorized' / 'prompt on screen' state -->
-                        <div class="tv-prompt-callout hidden" id="tvPromptCallout">
-                            <div class="prompt-icon">📺⚠️</div>
-                            <div class="prompt-text">
-                                <strong>LOOK AT YOUR TV SCREEN NOW!</strong>
-                                <p>A dialog asking <em>"Allow USB debugging?"</em> has appeared on your TV.</p>
-                                <p>👉 Use your remote to check <strong>"Always allow from this computer"</strong> and click <strong>Allow / OK</strong>.</p>
-                            </div>
-                            <button class="btn btn-primary btn-sm" id="verifyAuthBtn">🔄 I Allowed It (Verify)</button>
-                        </div>
-                    </div>
-
-                    <!-- TV Connection Form -->
-                    <div class="form-grid">
-                        <div class="form-group">
-                            <label class="form-label" for="tvIpInput">TCL TV IP Address</label>
-                            <input type="text" class="form-input" id="tvIpInput" placeholder="e.g. 192.168.1.100" autocomplete="off">
-                            <span class="form-hint">Found in TV Settings → Network & Internet → Wi-Fi / Ethernet Details.</span>
-                        </div>
-
-                        <div class="form-group">
-                            <label class="form-label" for="tvPortInput">ADB Port</label>
-                            <input type="number" class="form-input" id="tvPortInput" value="5555">
-                        </div>
-
-                        <div class="form-group full-width">
-                            <label class="form-label" for="tvNameInput">TV Device Name (in Jellyfin)</label>
-                            <input type="text" class="form-input" id="tvNameInput" placeholder="e.g. Living Room TV">
-                            <span class="form-hint">Used by Jellyfin to target the correct playback session.</span>
-                        </div>
-                    </div>
-
-                    <div class="action-buttons-row">
-                        <button class="btn btn-primary" id="connectTvBtn">🔗 Connect / Pair TV</button>
-                        <button class="btn btn-secondary" id="saveTvSettingsBtn">Save Settings</button>
-                    </div>
-
-                    <!-- Test Actions (When TV is connected) -->
-                    <div class="test-actions-section">
-                        <h4>Test TV Controls:</h4>
-                        <div class="test-buttons-grid">
-                            <button class="btn btn-secondary btn-sm" id="testWakeBtn">⚡ Test Screen Wake</button>
-                            <button class="btn btn-secondary btn-sm" id="testLaunchAppBtn">🚀 Test Launch Jellyfin</button>
-                        </div>
-                    </div>
-
-                    <!-- Step-by-Step Setup Instructions Accordion -->
-                    <details class="setup-guide">
-                        <summary>📖 How to enable ADB Network Debugging on your Android TV</summary>
-                        <div class="guide-steps">
-                            <ol>
-                                <li><strong>Enable Developer Mode:</strong> On your TV, go to <em>Settings → System → About</em>. Scroll down to <strong>Android TV OS build</strong> and click it <strong>7 times</strong> until it says <em>"You are now a developer!"</em>.</li>
-                                <li><strong>Enable Network / USB Debugging:</strong> Go to <em>Settings → System → Developer options</em>. Toggle <strong>USB debugging</strong> and <strong>Network debugging</strong> to <strong>ON</strong>.</li>
-                                <li><strong>Enter TV IP:</strong> Look at your TV's IP address in Network settings and enter it in the box above.</li>
-                                <li><strong>Allow Connection:</strong> Click <strong>"Connect / Pair TV"</strong>. When the prompt appears on your TV screen, check <em>"Always allow"</em> and press OK.</li>
-                            </ol>
-                        </div>
-                    </details>
+            <div class="p-5 space-y-4 flex-1">
+                <!-- Selected Target Preview -->
+                <div class="selected-media-card bg-[#090a0f] border border-white/[0.08] rounded-lg p-3 flex items-center gap-3" id="modalMediaCard">
+                    <!-- Populated dynamically -->
                 </div>
 
-                <!-- TAB 2: Jellyfin Server Connection -->
-                <div class="settings-panel" id="jellyfin-tab">
+                <!-- Recurrence Frequency Selector -->
+                <div class="space-y-1.5">
+                    <span class="block text-xs font-medium text-slate-300" id="recurrenceLabel">Repeat</span>
+                    <div class="grid grid-cols-4 bg-[#090a0f] p-1 rounded-lg border border-white/[0.08]" id="recurrenceToggleGroup" role="group" aria-labelledby="recurrenceLabel">
+                        <button class="toggle-btn py-1.5 text-xs font-medium text-center rounded transition" data-freq="once" aria-pressed="false">Once</button>
+                        <button class="toggle-btn py-1.5 text-xs font-medium text-center rounded transition" data-freq="daily" aria-pressed="false">Daily</button>
+                        <button class="toggle-btn py-1.5 text-xs font-medium text-center rounded transition" data-freq="weekly" aria-pressed="false">Weekly</button>
+                        <button class="toggle-btn py-1.5 text-xs font-medium text-center rounded transition" data-freq="custom_days" aria-pressed="false">Days</button>
+                    </div>
+                </div>
+
+                <!-- Once Timing Section -->
+                <div class="space-y-2" id="timingOnceSection">
+                    <label class="block text-xs font-medium text-slate-300" for="scheduleDatetime">Date &amp; Time</label>
+                    <input type="datetime-local" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="scheduleDatetime">
                     
-                    <div class="form-group">
-                        <label class="form-label" for="jfUrlInput">Jellyfin Server URL</label>
-                        <input type="text" class="form-input" id="jfUrlInput" placeholder="http://192.168.1.50:8096 or http://media:8096">
+                    <div class="space-y-1 pt-1">
+                        <span class="text-xs text-slate-400">Quick picks</span>
+                        <div class="flex flex-wrap gap-1.5">
+                            <button class="btn-preset px-2.5 py-1 bg-[#090a0f] hover:bg-[#161922] border border-white/[0.08] rounded text-xs text-slate-300" data-offset="1">+1m</button>
+                            <button class="btn-preset px-2.5 py-1 bg-[#090a0f] hover:bg-[#161922] border border-white/[0.08] rounded text-xs text-slate-300" data-offset="2">+2m</button>
+                            <button class="btn-preset px-2.5 py-1 bg-[#090a0f] hover:bg-[#161922] border border-white/[0.08] rounded text-xs text-slate-300" data-offset="5">+5m</button>
+                            <button class="btn-preset px-2.5 py-1 bg-[#090a0f] hover:bg-[#161922] border border-white/[0.08] rounded text-xs text-slate-300" data-offset="15">+15m</button>
+                            <button class="btn-preset px-2.5 py-1 bg-[#090a0f] hover:bg-[#161922] border border-white/[0.08] rounded text-xs text-slate-300" data-offset="30">+30m</button>
+                            <button class="btn-preset px-2.5 py-1 bg-[#090a0f] hover:bg-[#161922] border border-white/[0.08] rounded text-xs text-slate-300" data-time="20:00">Tonight 20:00</button>
+                            <button class="btn-preset px-2.5 py-1 bg-[#090a0f] hover:bg-[#161922] border border-white/[0.08] rounded text-xs text-slate-300" data-time="21:30">Tonight 21:30</button>
+                        </div>
                     </div>
+                </div>
 
-                    <div class="form-group">
-                        <label class="form-label" for="jfKeyInput">Jellyfin API Key</label>
-                        <input type="password" class="form-input" id="jfKeyInput" placeholder="Enter API Key">
-                        <span class="form-hint">Create in Jellyfin Dashboard → Administration → API Keys.</span>
-                    </div>
-
-                    <div class="action-buttons-row">
-                        <button class="btn btn-secondary" id="testJfBtn">🔍 Test Connection & Fetch Users</button>
-                    </div>
-
-                    <div class="form-group" style="margin-top: 1rem;">
-                        <label class="form-label" for="jfUserSelect">Target User Account</label>
-                        <select class="form-input" id="jfUserSelect">
-                            <option value="">-- Click 'Test Connection' to load users --</option>
+                <!-- Recurring Timing Section -->
+                <div class="space-y-3 hidden" id="timingRecurringSection">
+                    
+                    <div class="space-y-1 hidden" id="weeklyDayGroup">
+                        <label class="block text-xs font-medium text-slate-300" for="scheduleWeeklyDay">Day of Week</label>
+                        <select class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="scheduleWeeklyDay">
+                            <option value="mon">Monday</option>
+                            <option value="tue">Tuesday</option>
+                            <option value="wed">Wednesday</option>
+                            <option value="thu">Thursday</option>
+                            <option value="fri" selected>Friday (Shabbat)</option>
+                            <option value="sat">Saturday</option>
+                            <option value="sun">Sunday</option>
                         </select>
-                        <span class="form-hint">The user profile used for browsing library and playback state.</span>
                     </div>
 
-                    <div class="action-buttons-row" style="margin-top: 1.5rem;">
-                        <button class="btn btn-primary" id="saveJfSettingsBtn">Save Jellyfin Settings</button>
+                    <div class="space-y-1.5 hidden" id="customDaysGroup">
+                        <span class="block text-xs font-medium text-slate-300">Days</span>
+                        <div class="flex gap-1.5 flex-wrap">
+                            <label class="day-pill cursor-pointer"><input type="checkbox" value="sun" class="sr-only"><span class="block px-2.5 py-1 bg-[#090a0f] border border-white/[0.08] rounded-full text-xs font-medium text-slate-300">Sun</span></label>
+                            <label class="day-pill cursor-pointer"><input type="checkbox" value="mon" class="sr-only"><span class="block px-2.5 py-1 bg-[#090a0f] border border-white/[0.08] rounded-full text-xs font-medium text-slate-300">Mon</span></label>
+                            <label class="day-pill cursor-pointer"><input type="checkbox" value="tue" class="sr-only"><span class="block px-2.5 py-1 bg-[#090a0f] border border-white/[0.08] rounded-full text-xs font-medium text-slate-300">Tue</span></label>
+                            <label class="day-pill cursor-pointer"><input type="checkbox" value="wed" class="sr-only"><span class="block px-2.5 py-1 bg-[#090a0f] border border-white/[0.08] rounded-full text-xs font-medium text-slate-300">Wed</span></label>
+                            <label class="day-pill cursor-pointer"><input type="checkbox" value="thu" class="sr-only"><span class="block px-2.5 py-1 bg-[#090a0f] border border-white/[0.08] rounded-full text-xs font-medium text-slate-300">Thu</span></label>
+                            <label class="day-pill cursor-pointer"><input type="checkbox" value="fri" class="sr-only" checked><span class="block px-2.5 py-1 bg-[#090a0f] border border-white/[0.08] rounded-full text-xs font-medium text-slate-300">Fri</span></label>
+                            <label class="day-pill cursor-pointer"><input type="checkbox" value="sat" class="sr-only" checked><span class="block px-2.5 py-1 bg-[#090a0f] border border-white/[0.08] rounded-full text-xs font-medium text-slate-300">Sat</span></label>
+                        </div>
+                    </div>
+
+                    <div class="space-y-1">
+                        <label class="block text-xs font-medium text-slate-300" for="scheduleTimeOfDay">Playback Time</label>
+                        <input type="time" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="scheduleTimeOfDay" value="20:00">
+                    </div>
+                </div>
+
+                <div class="space-y-1">
+                    <p class="text-xs font-medium text-indigo-300" id="schedulePreview" aria-live="polite"></p>
+                    <p class="text-xs text-amber-200 hidden" id="scheduleTzNote"></p>
+                </div>
+
+                <label class="tap-row border-t border-white/[0.08] pt-3 flex items-center justify-between gap-3 cursor-pointer">
+                    <span>
+                        <span class="block text-xs font-medium text-slate-300">Turn TV off when finished</span>
+                        <span class="block text-xs text-slate-400">Otherwise the TV stays on.</span>
+                    </span>
+                    <input type="checkbox" id="autoTurnOffToggle" class="sr-only" checked>
+                    <span class="switch-track"></span>
+                </label>
+
+                <!-- Audio & Subtitle Preferences (Optional) -->
+                <div class="border-t border-white/[0.08] pt-3 space-y-2">
+                    <label class="tap-row flex items-center justify-between gap-3 cursor-pointer">
+                        <span>
+                            <span class="block text-xs font-medium text-slate-300">Choose audio and subtitles</span>
+                            <span class="block text-xs text-slate-400">Off uses the player's own choice.</span>
+                        </span>
+                        <input type="checkbox" id="toggleTrackPrefs" class="sr-only">
+                        <span class="switch-track"></span>
+                    </label>
+
+                    <div id="trackPrefsContainer" class="hidden space-y-2.5 pt-1">
+                        <div>
+                            <label class="block text-xs font-medium text-slate-300 mb-1" for="audioLanguageSelect">Preferred Audio Language</label>
+                            <select id="audioLanguageSelect" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-2.5 py-1.5 text-xs text-white outline-none">
+                                <option value="">Player's choice</option>
+                                <option value="jpn">Japanese (日本語)</option>
+                                <option value="eng">English</option>
+                                <option value="heb">Hebrew (עברית)</option>
+                                <option value="fre">French (Français)</option>
+                                <option value="spa">Spanish (Español)</option>
+                                <option value="ger">German (Deutsch)</option>
+                                <option value="ita">Italian (Italiano)</option>
+                                <option value="rus">Russian (Русский)</option>
+                            </select>
+                        </div>
+
+                        <label class="tap-row flex items-center justify-between gap-3 cursor-pointer">
+                            <span class="text-xs font-medium text-slate-300">Subtitles</span>
+                            <input type="checkbox" id="subtitleEnableToggle" class="sr-only">
+                            <span class="switch-track"></span>
+                        </label>
+
+                        <div id="subtitleLanguageGroup" class="hidden">
+                            <label class="block text-xs font-medium text-slate-300 mb-1" for="subtitleLanguageSelect">Preferred Subtitle Language</label>
+                            <select id="subtitleLanguageSelect" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-2.5 py-1.5 text-xs text-white outline-none">
+                                <option value="">Player's choice</option>
+                                <option value="eng">English</option>
+                                <option value="heb">Hebrew (עברית)</option>
+                                <option value="fre">French (Français)</option>
+                                <option value="spa">Spanish (Español)</option>
+                                <option value="ger">German (Deutsch)</option>
+                                <option value="rus">Russian (Русский)</option>
+                                <option value="jpn">Japanese (日本語)</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="modal-footer px-5 py-3.5 border-t border-white/[0.08] flex items-center justify-end gap-2">
+                <p class="flex-1 text-xs text-rose-300 hidden" id="scheduleError" role="alert"></p>
+                <button class="btn btn-secondary" id="instantPlayBtn">Play Now</button>
+                <button class="btn btn-primary" id="confirmScheduleBtn">Schedule</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Browse & Add to Playlist Modal -->
+    <div class="modal-overlay fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 hidden" id="browseAddItemsModal">
+        <div class="modal-panel bg-[#11131a] border border-white/[0.12] rounded-xl w-full max-w-xl overflow-hidden shadow-2xl flex flex-col" role="dialog" aria-modal="true" aria-labelledby="browseAddItemsModalTitle" tabindex="-1">
+            
+            <div class="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+                <h2 class="text-sm font-semibold text-white" id="browseAddItemsModalTitle">Add Media to Playlist</h2>
+                <button class="icon-btn" id="closeBrowseAddItemsModal" aria-label="Close">✕</button>
+            </div>
+
+            <div class="p-4 border-b border-white/[0.08]">
+                <input type="text" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-lg px-3.5 py-2 text-xs text-white placeholder-slate-500 outline-none" id="playlistSearchInput" aria-label="Search the library" enterkeyhint="search" placeholder="Search library to add..." autocomplete="off">
+            </div>
+
+            <div class="p-4 overflow-y-auto flex-1 space-y-2" id="playlistPickerContainer">
+                <!-- Media items with '+ Add' -->
+            </div>
+
+            <div class="modal-footer px-5 py-3.5 border-t border-white/[0.08] flex items-center justify-end gap-2">
+                <button class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-md transition" id="closeBrowseAddItemsBtn">Done</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Add to Playlist Modal (from media cards) -->
+    <div class="modal-overlay fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 hidden" id="addToPlaylistModal">
+        <div class="modal-panel bg-[#11131a] border border-white/[0.12] rounded-xl w-full max-w-md overflow-y-auto shadow-2xl flex flex-col" role="dialog" aria-modal="true" aria-labelledby="addToPlaylistTitle" tabindex="-1">
+            
+            <div class="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+                <h2 class="text-sm font-semibold text-white" id="addToPlaylistTitle">Add to Playlist</h2>
+                <button class="icon-btn" id="closeAddToPlaylistModal" aria-label="Close">✕</button>
+            </div>
+
+            <div class="p-5 space-y-4">
+                <div class="selected-media-card bg-[#090a0f] border border-white/[0.08] rounded-lg p-3 flex items-center gap-3" id="addToPlaylistMediaCard"></div>
+                
+                <div class="space-y-1">
+                    <label class="block text-xs font-medium text-slate-300" for="targetPlaylistSelect">Playlist</label>
+                    <select class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="targetPlaylistSelect">
+                        <!-- Options loaded dynamically -->
+                    </select>
+                </div>
+
+                <div class="relative flex py-1 items-center">
+                    <div class="flex-grow border-t border-white/[0.08]"></div>
+                    <span class="flex-shrink mx-3 text-xs text-slate-400">or make a new one</span>
+                    <div class="flex-grow border-t border-white/[0.08]"></div>
+                </div>
+
+                <div class="space-y-1">
+                    <label class="block text-xs font-medium text-slate-300" for="newPlaylistInlineName">New Playlist Name</label>
+                    <input type="text" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="newPlaylistInlineName" placeholder="e.g. Weekend Feature" autocomplete="off">
+                </div>
+            </div>
+
+            <div class="modal-footer px-5 py-3.5 border-t border-white/[0.08] flex items-center justify-end gap-2">
+                <button class="px-3.5 py-1.5 bg-[#1a1d27] hover:bg-[#222634] text-slate-300 text-xs font-medium rounded-md transition" id="cancelAddToPlaylistBtn">Cancel</button>
+                <button class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-md transition" id="confirmAddToPlaylistBtn">Add to Playlist</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Create / Edit Playlist Info Modal -->
+    <div class="modal-overlay fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 hidden" id="playlistFormModal">
+        <div class="modal-panel bg-[#11131a] border border-white/[0.12] rounded-xl w-full max-w-md overflow-y-auto shadow-2xl flex flex-col" role="dialog" aria-modal="true" aria-labelledby="playlistFormModalTitle" tabindex="-1">
+            
+            <div class="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+                <h2 class="text-sm font-semibold text-white" id="playlistFormModalTitle">New Playlist</h2>
+                <button class="icon-btn" id="closePlaylistFormModal" aria-label="Close">✕</button>
+            </div>
+
+            <div class="p-5 space-y-4">
+                <div class="space-y-1">
+                    <label class="block text-xs font-medium text-slate-300" for="playlistNameInput">Playlist Title</label>
+                    <input type="text" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="playlistNameInput" placeholder="e.g. Friday Shabbat Movies" autocomplete="off">
+                </div>
+                <div class="space-y-1">
+                    <label class="block text-xs font-medium text-slate-300" for="playlistDescInput">Description (Optional)</label>
+                    <textarea class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="playlistDescInput" rows="2" placeholder="e.g. Movies for Friday night"></textarea>
+                </div>
+            </div>
+
+            <div class="modal-footer px-5 py-3.5 border-t border-white/[0.08] flex items-center justify-end gap-2">
+                <button class="px-3.5 py-1.5 bg-[#1a1d27] hover:bg-[#222634] text-slate-300 text-xs font-medium rounded-md transition" id="cancelPlaylistFormBtn">Cancel</button>
+                <button class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-md transition" id="savePlaylistFormBtn">Save Playlist</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Settings Modal -->
+    <div class="modal-overlay fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 hidden" id="settingsModal">
+        <div class="modal-panel bg-[#11131a] border border-white/[0.12] rounded-xl w-full max-w-xl overflow-y-auto shadow-2xl flex flex-col" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" tabindex="-1">
+            
+            <div class="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+                <h2 class="text-sm font-semibold text-white" id="settingsTitle">Settings</h2>
+                <button class="icon-btn" id="closeSettingsModal" aria-label="Close">✕</button>
+            </div>
+
+            <!-- Segmented Settings Tabs -->
+            <div class="flex border-b border-white/[0.08] bg-[#090a0f]" role="tablist" aria-label="Settings sections">
+                <button class="settings-tab flex-1 py-2.5 text-xs font-medium transition" data-tab="tv-tab" id="tv-tab-button" role="tab" aria-controls="tv-tab" aria-selected="false">TV</button>
+                <button class="settings-tab flex-1 py-2.5 text-xs font-medium transition" data-tab="media-tab" id="media-tab-button" role="tab" aria-controls="media-tab" aria-selected="false">Media Server</button>
+                <button class="settings-tab flex-1 py-2.5 text-xs font-medium transition" data-tab="system-tab" id="system-tab-button" role="tab" aria-controls="system-tab" aria-selected="false">Time &amp; Pause</button>
+            </div>
+
+            <div class="p-5 flex-1">
+                
+                <!-- TAB 1: TV Controller -->
+                <div class="settings-panel active space-y-4" id="tv-tab" role="tabpanel" aria-labelledby="tv-tab-button">
+                    <!-- TV Type Toggle -->
+                    <div class="space-y-2">
+                        <span class="block text-xs font-medium text-slate-300" id="tvTypeLabel">TV Type</span>
+                        <div class="flex gap-2" role="group" aria-labelledby="tvTypeLabel">
+                            <button class="tv-type-btn choice-btn" data-type="android" data-label="Android TV" aria-pressed="false">Android TV</button>
+                            <button class="tv-type-btn choice-btn" data-type="samsung" data-label="Samsung" aria-pressed="false">Samsung</button>
+                        </div>
+                        <p class="note warn hidden" id="tvTypeNote" role="status"></p>
+                    </div>
+
+                    <!-- Android TV Sub-panel -->
+                    <div id="androidTvPanel" class="space-y-4">
+                        <div class="bg-[#090a0f] border border-white/[0.08] rounded-lg p-3.5 space-y-2" id="adbStatusBox">
+                            <div class="flex items-center justify-between">
+                                <div class="flex items-center gap-2">
+                                    <span class="w-2 h-2 rounded-full bg-slate-500 status-led" id="adbBoxDot"></span>
+                                    <strong class="text-xs text-white" id="adbBoxTitle">Checking TV Status...</strong>
+                                </div>
+                                <button class="btn btn-secondary" id="refreshAdbStatusBtn">Check</button>
+                            </div>
+                            <p class="text-xs text-slate-400" id="adbBoxMessage">Connecting to TV...</p>
+                            <div class="p-3 bg-amber-500/10 border border-amber-500/30 rounded text-xs text-amber-200 space-y-2 hidden" id="tvPromptCallout">
+                                <p>Look at the TV. When it asks "Allow USB debugging?", tick "Always allow from this computer" and choose OK.</p>
+                                <button class="btn btn-primary" id="verifyAuthBtn">Check again</button>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-3">
+                            <div class="space-y-1 col-span-2 sm:col-span-1">
+                                <label class="block text-xs font-medium text-slate-300" for="tvIpInput">TV IP Address</label>
+                                <input type="text" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="tvIpInput" autocapitalize="off" spellcheck="false" placeholder="e.g. 192.168.1.100" autocomplete="off">
+                            </div>
+                            <div class="space-y-1 col-span-2 sm:col-span-1">
+                                <label class="block text-xs font-medium text-slate-300" for="tvPortInput">ADB Port</label>
+                                <input type="number" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="tvPortInput" min="1" max="65535" inputmode="numeric" value="5555">
+                            </div>
+                            <div class="space-y-1 col-span-2">
+                                <label class="block text-xs font-medium text-slate-300" for="tvNameInput">TV Device Name (in media server)</label>
+                                <input type="text" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="tvNameInput" placeholder="e.g. Living Room TV">
+                            </div>
+                        </div>
+
+                        <div class="flex gap-2">
+                            <button class="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-md transition" id="connectTvBtn">Connect / Pair TV</button>
+                            <button class="px-3.5 py-1.5 bg-[#1a1d27] hover:bg-[#222634] text-slate-300 text-xs font-medium rounded-md border border-white/[0.08] transition" id="saveTvSettingsBtn">Save Settings</button>
+                        </div>
+
+                        <div class="pt-3 border-t border-white/[0.08] space-y-2">
+                            <h4 class="text-xs font-medium text-slate-400">Try it on the TV</h4>
+                            <div class="flex flex-wrap gap-2">
+                                <button class="px-2.5 py-1 bg-[#090a0f] hover:bg-[#161922] border border-white/[0.08] rounded text-xs text-slate-300" id="testWakeBtn">Wake screen</button>
+                                <button class="px-2.5 py-1 bg-[#090a0f] hover:bg-[#161922] border border-white/[0.08] rounded text-xs text-slate-300" id="testLaunchAppBtn">Open app</button>
+                                <button class="px-2.5 py-1 bg-[#090a0f] hover:bg-[#161922] border border-white/[0.08] rounded text-xs text-slate-300" id="testSleepBtn">Standby</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Samsung TV Sub-panel -->
+                    <div id="samsungTvPanel" class="space-y-4 hidden">
+                        <div class="bg-[#090a0f] border border-white/[0.08] rounded-lg p-3.5 space-y-2">
+                            <div class="flex items-center justify-between">
+                                <div class="flex items-center gap-2">
+                                    <span class="w-2 h-2 rounded-full bg-slate-500 status-led" id="samsungStatusDot"></span>
+                                    <strong class="text-xs text-white" id="samsungStatusTitle">Samsung TV Status</strong>
+                                </div>
+                                <button class="btn btn-secondary" id="refreshSamsungStatusBtn">Check</button>
+                            </div>
+                            <p class="text-xs text-slate-400" id="samsungStatusMessage">Enter IP address below and click Check.</p>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-3">
+                            <div class="space-y-1 col-span-2 sm:col-span-1">
+                                <label class="block text-xs font-medium text-slate-300" for="samsungIpInput">TV IP Address</label>
+                                <input type="text" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="samsungIpInput" placeholder="e.g. 192.168.1.101" autocomplete="off">
+                            </div>
+                            <div class="space-y-1 col-span-2 sm:col-span-1">
+                                <label class="block text-xs font-medium text-slate-300" for="samsungMacInput">MAC Address (for WoL)</label>
+                                <input type="text" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="samsungMacInput" placeholder="AA:BB:CC:DD:EE:FF">
+                            </div>
+                            <div class="space-y-1 col-span-2">
+                                <label class="block text-xs font-medium text-slate-300" for="samsungAppSelect">App to Launch</label>
+                                <select class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="samsungAppSelect">
+                                    <option value="3201807016499">Jellyfin</option>
+                                    <option value="3201512006785">Plex</option>
+                                    <option value="11101200001">Netflix</option>
+                                    <option value="111299001912">YouTube</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="flex gap-2">
+                            <button class="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-md transition" id="saveSamsungSettingsBtn">Save Settings</button>
+                        </div>
+
+                        <div class="pt-3 border-t border-white/[0.08] space-y-2">
+                            <h4 class="text-xs font-medium text-slate-400">Try it on the TV</h4>
+                            <div class="flex flex-wrap gap-2">
+                                <button class="px-2.5 py-1 bg-[#090a0f] hover:bg-[#161922] border border-white/[0.08] rounded text-xs text-slate-300" id="samsungWakeBtn">Wake (WoL + Power)</button>
+                                <button class="px-2.5 py-1 bg-[#090a0f] hover:bg-[#161922] border border-white/[0.08] rounded text-xs text-slate-300" id="samsungLaunchBtn">Launch App</button>
+                                <button class="px-2.5 py-1 bg-[#090a0f] hover:bg-[#161922] border border-white/[0.08] rounded text-xs text-slate-300" id="samsungSleepBtn">Standby (Power Key)</button>
+                            </div>
+                            <p class="text-xs text-slate-400">First time: press Wake, then accept the prompt on the TV.</p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- TAB 2: Media Server -->
+                <div class="settings-panel hidden space-y-4" id="media-tab" role="tabpanel" aria-labelledby="media-tab-button">
+                    <!-- Provider Toggle -->
+                    <div class="space-y-2">
+                        <span class="block text-xs font-medium text-slate-300" id="mediaProviderLabel">Media Server</span>
+                        <div class="flex gap-2" role="group" aria-labelledby="mediaProviderLabel">
+                            <button class="media-provider-btn choice-btn" data-provider="jellyfin" data-label="Jellyfin" aria-pressed="false">Jellyfin</button>
+                            <button class="media-provider-btn choice-btn" data-provider="plex" data-label="Plex" aria-pressed="false">Plex</button>
+                        </div>
+                        <p class="note warn hidden" id="mediaProviderNote" role="status"></p>
+                    </div>
+
+                    <!-- Jellyfin Sub-panel -->
+                    <div id="jellyfinPanel" class="space-y-4">
+                        <div class="space-y-1">
+                            <label class="block text-xs font-medium text-slate-300" for="jfUrlInput">Jellyfin Server URL</label>
+                            <input type="text" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="jfUrlInput" placeholder="http://media:8096">
+                        </div>
+                        <div class="space-y-1">
+                            <label class="block text-xs font-medium text-slate-300" for="jfKeyInput">Jellyfin API Key</label>
+                            <input type="password" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="jfKeyInput" placeholder="Enter API Key">
+                        </div>
+                        <div>
+                            <button class="px-3.5 py-1.5 bg-[#1a1d27] hover:bg-[#222634] text-slate-300 text-xs font-medium rounded-md border border-white/[0.08] transition" id="testJfBtn">Test Connection &amp; Fetch Profiles</button>
+                        </div>
+                        <div class="space-y-1 pt-2">
+                            <label class="block text-xs font-medium text-slate-300" for="jfUserSelect">Target User Profile</label>
+                            <select class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="jfUserSelect">
+                                <option value="">-- Test Connection to load user profiles --</option>
+                            </select>
+                        </div>
+                        <div class="pt-2">
+                            <button class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-md transition" id="saveJfSettingsBtn">Save Jellyfin Settings</button>
+                        </div>
+                    </div>
+
+                    <!-- Plex Sub-panel -->
+                    <div id="plexPanel" class="space-y-4 hidden">
+                        <div class="space-y-1">
+                            <label class="block text-xs font-medium text-slate-300" for="plexUrlInput">Plex Server URL</label>
+                            <input type="text" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="plexUrlInput" placeholder="http://192.168.1.10:32400">
+                        </div>
+                        <div class="space-y-1">
+                            <label class="block text-xs font-medium text-slate-300" for="plexTokenInput">Plex Token</label>
+                            <input type="password" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="plexTokenInput" placeholder="Your X-Plex-Token">
+                            <span class="text-xs text-slate-400">To find it: in Plex Web open any item, choose View XML, and copy X-Plex-Token from the address.</span>
+                        </div>
+                        <div>
+                            <button class="px-3.5 py-1.5 bg-[#1a1d27] hover:bg-[#222634] text-slate-300 text-xs font-medium rounded-md border border-white/[0.08] transition" id="testPlexBtn">Test Plex Connection</button>
+                        </div>
+                        <div id="plexTestResult" class="hidden text-xs text-slate-400 p-3 bg-[#090a0f] rounded-md border border-white/[0.08]"></div>
+                        <div class="space-y-1 pt-2">
+                            <label class="block text-xs font-medium text-slate-300" for="plexPlayerIpInput">Plex Player IP (TV/Player device)</label>
+                            <input type="text" class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="plexPlayerIpInput" placeholder="e.g. 192.168.1.100">
+                            <span class="text-xs text-slate-400">Address of the TV running the Plex app. Usually the same as the TV IP address.</span>
+                        </div>
+                        <div class="pt-2">
+                            <button class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-md transition" id="savePlexSettingsBtn">Save Plex Settings</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- TAB 3: Timezone & Clock -->
+                <div class="settings-panel hidden space-y-4" id="system-tab" role="tabpanel" aria-labelledby="system-tab-button">
+                    <div class="space-y-1">
+                        <label class="block text-xs font-medium text-slate-300" for="timezoneSelect">Timezone for schedules</label>
+                        <select class="w-full bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="timezoneSelect">
+                            <option value="Asia/Jerusalem">Asia/Jerusalem (Israel Standard / Daylight Time, UTC+2/+3)</option>
+                            <option value="Europe/Athens">Europe/Athens (Greece, UTC+2/+3)</option>
+                            <option value="Europe/Paris">Europe/Paris (CET/CEST, UTC+1/+2)</option>
+                            <option value="Europe/London">Europe/London (GMT/BST, UTC+0/+1)</option>
+                            <option value="America/New_York">America/New_York (Eastern Time, UTC-5/-4)</option>
+                            <option value="America/Los_Angeles">America/Los_Angeles (Pacific Time, UTC-8/-7)</option>
+                            <option value="UTC">UTC (Coordinated Universal Time)</option>
+                        </select>
+                        <span class="text-xs text-slate-400 block" id="browserTzHint"></span>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-3 pt-2">
+                        <div class="space-y-1">
+                            <label class="block text-xs font-medium text-slate-400" for="browserClockPreview">Clock on this device</label>
+                            <input type="text" class="w-full bg-[#090a0f] border border-white/[0.08] rounded-md px-3 py-1.5 text-xs text-slate-300" id="browserClockPreview" readonly>
+                        </div>
+                        <div class="space-y-1">
+                            <label class="block text-xs font-medium text-slate-400" for="serverClockPreview">Clock in that timezone</label>
+                            <input type="text" class="w-full bg-[#090a0f] border border-white/[0.08] rounded-md px-3 py-1.5 text-xs text-slate-300" id="serverClockPreview" readonly>
+                        </div>
+                    </div>
+
+                    <div class="flex gap-2 pt-2">
+                        <button class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium rounded-md transition" id="saveTimezoneBtn">Save Timezone</button>
+                        <button class="px-3.5 py-1.5 bg-[#1a1d27] hover:bg-[#222634] text-slate-300 text-xs font-medium rounded-md border border-white/[0.08] transition" id="autoDetectTzBtn">Use this device's</button>
+                    </div>
+
+                    <div class="pt-4 border-t border-white/[0.08] space-y-1">
+                        <label class="block text-xs font-medium text-slate-300" for="pauseLimitInput">Pause limit (minutes)</label>
+                        <div class="flex gap-2">
+                            <input type="number" class="w-28 bg-[#090a0f] border border-white/[0.08] focus:border-indigo-500 rounded-md px-3 py-2 text-xs text-white outline-none" id="pauseLimitInput" min="5" max="720" inputmode="numeric" aria-describedby="pauseLimitHint">
+                            <button class="btn btn-primary" id="savePauseLimitBtn">Save</button>
+                        </div>
+                        <p class="text-xs text-slate-400" id="pauseLimitHint">If playback stays paused longer than this, the TV is turned off. 5 to 720.</p>
                     </div>
                 </div>
 
@@ -296,9 +746,25 @@
         </div>
     </div>
 
-    <!-- Toast Notification Container -->
-    <div class="toast-container" id="toastContainer"></div>
 
-    <script src="/static/app.js"></script>
+    <!-- Confirm Dialog: after the other dialogs, so it shows above them -->
+    <div class="modal-overlay fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 hidden" id="confirmModal">
+        <div class="modal-panel bg-[#11131a] border border-white/[0.12] rounded-xl w-full max-w-sm overflow-y-auto shadow-2xl p-5 space-y-4" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmText" tabindex="-1">
+            <div class="space-y-1.5">
+                <h2 class="text-sm font-semibold text-white break-words" id="confirmTitle"></h2>
+                <p class="text-xs text-slate-300 leading-relaxed break-words" id="confirmText"></p>
+            </div>
+            <div class="flex flex-wrap justify-end gap-2">
+                <button class="btn btn-secondary" id="confirmCancelBtn">Cancel</button>
+                <button class="btn btn-primary" id="confirmOkBtn">OK</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toasts: above everything, reachable while a dialog is open -->
+    <div class="fixed bottom-5 left-1/2 -translate-x-1/2 z-[70] flex flex-col items-center gap-2 pointer-events-none" id="toastContainer"></div>
+
+    <script src="/static/app.js?v=1.3.0"></script>
 </body>
 </html>
+

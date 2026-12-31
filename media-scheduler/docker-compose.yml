@@ -1,16 +1,24 @@
-version: "3.8"
-
 services:
   media-scheduler:
     build: .
     container_name: media-scheduler
     restart: unless-stopped
+    init: true  # Reaps the processes that the adb server leaves behind
     network_mode: host
     env_file:
       - .env
+    environment:
+      - TZ=Asia/Jerusalem
     volumes:
-      - scheduler-data:/data
+      - ./data:/data
+      - ./app:/app/app
+      - ./frontend:/app/frontend
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
     working_dir: /app
-
-volumes:
-  scheduler-data:
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/api/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
