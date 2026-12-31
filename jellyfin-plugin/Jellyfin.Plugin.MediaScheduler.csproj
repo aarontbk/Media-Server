@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- JellyfinLibs: folder with the DLLs of the server this is built for (see README.md) -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Version>1.0.0.0</Version>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DebugType>none</DebugType>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <JellyfinLibs Condition="'$(JellyfinLibs)' == ''">lib</JellyfinLibs>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Reference Include="$(JellyfinLibs)/MediaBrowser.*.dll" Private="false" />
+    <Reference Include="$(JellyfinLibs)/Jellyfin.*.dll" Private="false" />
+    <EmbeddedResource Include="page.html" LogicalName="page.html" />
+  </ItemGroup>
+</Project>

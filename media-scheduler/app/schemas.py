@@ -47,49 +47,14 @@ Port = Annotated[int, Field(ge=1, le=65535)]
 
 
 # --- Playlists ---
-class PlaylistItemCreate(BaseModel):
-    jellyfin_item_id: NonEmptyStr
-    name: str
-    item_type: str = "Movie"  # Movie, Episode
-    image_tag: str | None = None
-    runtime_minutes: int | None = None
-
-class PlaylistItemResponse(BaseModel):
-    id: str
-    playlist_id: str
-    jellyfin_item_id: str
-    name: str
-    item_type: str
-    image_tag: str | None
-    runtime_minutes: int | None
-    order: int
-    created_at: datetime
-    media_provider: str | None = None
-    available: bool | None = None  # Only filled in when a library check was requested
-    
-    model_config = {"from_attributes": True}
-
-class PlaylistCreate(BaseModel):
-    name: NonEmptyStr
-    description: str | None = None
-
-class PlaylistUpdate(BaseModel):
-    name: NonEmptyStr | None = None
-    description: str | None = None
-
 class PlaylistResponse(BaseModel):
+    """A playlist of the active media server, where it is also created and edited."""
     id: str
     name: str
-    description: str | None
-    created_at: datetime
     items_count: int = 0
-    total_runtime_minutes: int = 0
-    items: list[PlaylistItemResponse] = []
-    
-    model_config = {"from_attributes": True}
-
-class PlaylistReorderRequest(BaseModel):
-    item_ids: list[str]
+    total_runtime_minutes: int | None = None
+    image_tag: str | None = None
+    media_provider: str
 
 class PlaylistPlayRequest(BaseModel):
     auto_turn_off: bool = True
@@ -210,31 +175,6 @@ class JobRunResponse(BaseModel):
     finished_timestamp: int | None
 
 # --- Media ---
-class MediaSearchResult(BaseModel):
-    id: str
-    name: str
-    type: str
-    year: int | None = None
-    overview: str | None = None
-    runtime_minutes: int | None = None
-    image_tag: str | None = None
-    genres: list[str] = []
-
-class EpisodeResult(BaseModel):
-    id: str
-    name: str
-    season_number: int | None = None
-    episode_number: int | None = None
-    overview: str | None = None
-    runtime_minutes: int | None = None
-    image_tag: str | None = None
-
-class SeasonResult(BaseModel):
-    id: str
-    name: str
-    season_number: int | None = None
-    image_tag: str | None = None
-
 # --- TV & ADB Status ---
 class TVStatus(BaseModel):
     session_found: bool
@@ -411,3 +351,4 @@ class HealthResponse(BaseModel):
     server_timestamp: int
     active_job_id: str | None = None
     scheduled_jobs: int
+    media_provider: str

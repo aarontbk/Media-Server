@@ -16,28 +16,26 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
-from sqlalchemy.orm import selectinload
 
 from app import database
 from app import scheduler as sched
 from app.config import get_active_settings, get_timezone, save_active_settings
 from app.database import AsyncSessionLocal, get_db, init_db
 from app.media_provider import NotFoundError, PlaybackState, ProviderError
-from app.models import JobRun, ScheduledJob, Playlist, PlaylistItem
+from app.models import JobRun, ScheduledJob
 from app.schemas import (
     ScheduleCreate, ScheduleUpdate, ScheduleResponse, ScheduleEnabledRequest,
-    ScheduleSkipRequest, ScheduleStopRequest, JobRunResponse, MediaSearchResult,
+    ScheduleSkipRequest, ScheduleStopRequest, JobRunResponse,
     TVStatus, PlayNowRequest, PlayNowResponse, PlaylistPlayRequest,
-    SeasonResult, EpisodeResult, SettingsUpdate, SettingsResponse,
+    SettingsUpdate, SettingsResponse,
     ADBConnectRequest, ADBStatusResponse, JellyfinUser, JellyfinTestResponse,
-    PlaylistCreate, PlaylistUpdate, PlaylistResponse, PlaylistItemCreate,
-    PlaylistItemResponse, PlaylistReorderRequest,
+    PlaylistResponse,
     PlexTestResponse, PlexLibrary, HealthResponse,
     SamsungTVStatus, SamsungWakeRequest, SamsungLaunchRequest, SamsungKeyRequest,
 )
 from app.provider_factory import get_media_provider, get_tv_controller
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 
 # Configure logging
 logging.basicConfig(
@@ -207,6 +205,7 @@ async def health(response: Response):
         server_timestamp=int(time.time()),
         active_job_id=active.job_id if active else None,
         scheduled_jobs=timers,
+        media_provider=cfg["media_provider"],
     )
 
 
@@ -523,189 +522,22 @@ async def test_launch_tv():
     return {"message": f"{provider} was opened on the TV"}
 
 
-# --- Media Search & Library Browsing ---
-_search_results = SharedResult(ttl=30)  # Spares the media server a full query for every page
-
-
-@app.get("/api/search", response_model=list[MediaSearchResult])
-@app.get("/api/media", response_model=list[MediaSearchResult])
-async def search_media(
-    response: Response,
-    q: str | None = Query(None, description="Optional search term"),
-    type: str = Query("Movie,Series", description="Comma-separated item types"),
-    category: str | None = Query(None, description="Category filter (e.g. 'anime')"),
-    genres: str | None = Query(None, description="Genre filter"),
-    limit: int = Query(120, ge=1, le=500),
-    offset: int = Query(0, ge=0),
-):
-    """Search or browse the active media library. X-Total-Count holds the number of matches."""
-    cfg = await load_config()
-    results = await _search_results.get(
-        (cfg, q, type, category, genres),
-        lambda: get_media_provider(cfg).search_media(q, media_type=type, category=category, genres=genres),
-    )
-    response.headers["X-Total-Count"] = str(len(results))
-    return results[offset:offset + limit]
-
-
-@app.get("/api/series/{series_id}/seasons", response_model=list[SeasonResult])
-async def get_seasons(series_id: str):
-    """Get seasons for a TV series."""
-    return await get_media_provider(await load_config()).get_seasons(series_id)
-
-
-@app.get("/api/series/{series_id}/episodes", response_model=list[EpisodeResult])
-async def get_episodes(series_id: str, season_id: str = Query(...)):
-    """Get episodes for a season."""
-    return await get_media_provider(await load_config()).get_episodes(series_id, season_id)
-
-
-# --- Playlists API ---
-def _format_playlist(pl: Playlist) -> PlaylistResponse:
-    items = [PlaylistItemResponse.model_validate(item) for item in pl.items]
-    return PlaylistResponse(
-        id=pl.id,
-        name=pl.name,
-        description=pl.description,
-        created_at=pl.created_at,
-        items_count=len(items),
-        total_runtime_minutes=sum(item.runtime_minutes or 0 for item in items),
-        items=items,
-    )
-
-
-async def _get_playlist(db: AsyncSession, playlist_id: str) -> Playlist:
-    result = await db.execute(
-        select(Playlist)
-        .where(Playlist.id == playlist_id)
-        .options(selectinload(Playlist.items))
-    )
-    pl = result.scalar_one_or_none()
-    if not pl:
-        raise HTTPException(status_code=404, detail="Playlist not found")
-    return pl
-
-
+# --- Playlists: read from the active media server, which is where they are made ---
 @app.get("/api/playlists", response_model=list[PlaylistResponse])
-async def list_playlists(db: AsyncSession = Depends(get_db)):
-    """List all custom playlists with items."""
-    result = await db.execute(
-        select(Playlist)
-        .options(selectinload(Playlist.items))
-        .order_by(Playlist.created_at.desc())
-    )
-    playlists = result.scalars().all()
-    return [_format_playlist(pl) for pl in playlists]
-
-
-@app.post("/api/playlists", response_model=PlaylistResponse, status_code=201)
-async def create_playlist(data: PlaylistCreate, db: AsyncSession = Depends(get_db)):
-    """Create a new empty playlist."""
-    pl = Playlist(name=data.name, description=data.description)
-    db.add(pl)
-    await db.commit()
-    await db.refresh(pl, ["items"])
-    return _format_playlist(pl)
-
-
-@app.get("/api/playlists/{playlist_id}", response_model=PlaylistResponse)
-async def get_playlist(
-    playlist_id: str,
-    check: bool = Query(False, description="Report which items are still in the library"),
-):
-    """Get playlist details and items."""
-    async with AsyncSessionLocal() as session:
-        response = _format_playlist(await _get_playlist(session, playlist_id))
-        cfg = await get_active_settings(session)
-    if check and response.items:
-        try:
-            found = await get_media_provider(cfg).get_items_runtime([item.jellyfin_item_id for item in response.items])
-        except Exception as e:
-            logger.warning(f"Could not check playlist {playlist_id} against the library: {e}")
-        else:
-            for item in response.items:
-                item.available = item.jellyfin_item_id in found
-    return response
-
-
-@app.put("/api/playlists/{playlist_id}", response_model=PlaylistResponse)
-async def update_playlist(playlist_id: str, data: PlaylistUpdate, db: AsyncSession = Depends(get_db)):
-    """Update playlist title or description."""
-    pl = await _get_playlist(db, playlist_id)
-    if data.name is not None:
-        pl.name = data.name
-    if data.description is not None:
-        pl.description = data.description
-    await db.commit()
-    return _format_playlist(pl)
-
-
-@app.delete("/api/playlists/{playlist_id}", status_code=204)
-async def delete_playlist(
-    playlist_id: str,
-    force: bool = Query(False, description="Also delete the schedules that use it"),
-    db: AsyncSession = Depends(get_db),
-):
-    """Delete a playlist and its items."""
-    await _get_playlist(db, playlist_id)
-    jobs = (await db.execute(
-        select(ScheduledJob).where(
-            ScheduledJob.target_type == "playlist", ScheduledJob.jellyfin_item_id == playlist_id
+async def list_playlists():
+    """The video playlists of the active media server."""
+    cfg = await load_config()
+    return [
+        PlaylistResponse(
+            id=pl["id"],
+            name=pl["name"],
+            items_count=pl["items_count"],
+            total_runtime_minutes=pl["runtime_seconds"] // 60 if pl["runtime_seconds"] else None,
+            image_tag=pl["image_tag"],
+            media_provider=cfg["media_provider"],
         )
-    )).scalars().all()
-    in_use = [job for job in jobs if job.is_recurring or job.status in ("pending", "running")]
-    if in_use and not force:
-        names = ", ".join(f'"{job.name}"' for job in in_use)
-        raise HTTPException(status_code=409, detail=f"This playlist is used by scheduled playback: {names}")
-    for job in in_use:
-        await _delete_job(db, job.id)
-    await db.delete(await _get_playlist(db, playlist_id))
-    await db.commit()
-
-
-@app.post("/api/playlists/{playlist_id}/items", response_model=PlaylistResponse)
-async def add_item_to_playlist(playlist_id: str, data: PlaylistItemCreate, db: AsyncSession = Depends(get_db)):
-    """Add a movie or episode to a playlist."""
-    if data.item_type in ("Series", "Season"):
-        raise HTTPException(
-            status_code=400, detail=f"Pick an episode to add. A whole {data.item_type.lower()} cannot be queued."
-        )
-    pl = await _get_playlist(db, playlist_id)
-    cfg = await get_active_settings(db)
-    pl.items.append(PlaylistItem(
-        jellyfin_item_id=data.jellyfin_item_id,
-        media_provider=cfg["media_provider"],
-        name=data.name,
-        item_type=data.item_type,
-        image_tag=data.image_tag,
-        runtime_minutes=data.runtime_minutes,
-        order=max((item.order for item in pl.items), default=-1) + 1,
-    ))
-    await db.commit()
-    return _format_playlist(pl)
-
-
-@app.delete("/api/playlists/{playlist_id}/items/{item_id}", response_model=PlaylistResponse)
-async def remove_item_from_playlist(playlist_id: str, item_id: str, db: AsyncSession = Depends(get_db)):
-    """Remove an item from a playlist."""
-    pl = await _get_playlist(db, playlist_id)
-    pl.items = [item for item in pl.items if item.id != item_id]
-    for idx, item in enumerate(pl.items):
-        item.order = idx
-    await db.commit()
-    return _format_playlist(pl)
-
-
-@app.post("/api/playlists/{playlist_id}/reorder", response_model=PlaylistResponse)
-async def reorder_playlist_items(playlist_id: str, data: PlaylistReorderRequest, db: AsyncSession = Depends(get_db)):
-    """Reorder items in a playlist. Items that are not mentioned keep their order at the end."""
-    pl = await _get_playlist(db, playlist_id)
-    rank = {item_id: idx for idx, item_id in enumerate(data.item_ids)}
-    pl.items.sort(key=lambda item: rank.get(item.id, len(rank)))
-    for idx, item in enumerate(pl.items):
-        item.order = idx
-    await db.commit()
-    return _format_playlist(pl)
+        for pl in await get_media_provider(cfg).list_playlists()
+    ]
 
 
 # --- Scheduling Endpoints ---
@@ -812,13 +644,15 @@ async def create_schedule(data: ScheduleCreate):
         subtitle_language=data.subtitle_language,
         status="pending",
     )
-    async with AsyncSessionLocal() as session:
-        if job.target_type == "playlist" and await session.get(Playlist, job.jellyfin_item_id) is None:
-            raise HTTPException(status_code=400, detail="This playlist does not exist")
-        try:
-            item_ids = await sched.get_item_ids(session, job)
-        except sched.UnplayableError as e:
-            item_ids, job.warning = [], str(e)
+    item_ids = []
+    try:
+        item_ids = await asyncio.wait_for(sched.get_item_ids(get_media_provider(cfg), job), 8)
+    except sched.PlaylistGoneError:
+        raise HTTPException(status_code=400, detail="This playlist does not exist")
+    except sched.UnplayableError as e:
+        job.warning = str(e)
+    except Exception as e:
+        logger.warning(f"Could not read the playlist of '{job.name}': {type(e).__name__}: {e}")
     if item_ids:
         await _look_up_runtime(job, item_ids, cfg)
 
@@ -1040,19 +874,19 @@ async def play_now(data: PlayNowRequest):
 @app.post("/api/playlists/{playlist_id}/play-now", response_model=PlayNowResponse, status_code=202)
 async def play_playlist_now(playlist_id: str, data: PlaylistPlayRequest | None = None):
     """Start playing an entire playlist on the TV."""
-    data = data or PlaylistPlayRequest()
-    async with AsyncSessionLocal() as session:
-        pl = await _get_playlist(session, playlist_id)
-    if not pl.items:
+    pl = next((pl for pl in await list_playlists() if pl.id == playlist_id), None)
+    if pl is None:
+        raise HTTPException(status_code=404, detail="Playlist not found")
+    if not pl.items_count:
         raise HTTPException(status_code=400, detail="The playlist is empty")
-    runtimes = [item.runtime_minutes for item in pl.items]
     return await _start_instant_job(ScheduledJob(
         name=pl.name,
         target_type="playlist",
         jellyfin_item_id=pl.id,
         item_type="Playlist",
-        runtime_minutes=sum(runtimes) if all(runtimes) else None,
-        **data.model_dump(),
+        image_tag=pl.image_tag,
+        runtime_minutes=pl.total_runtime_minutes,
+        **(data or PlaylistPlayRequest()).model_dump(),
     ))
 
 

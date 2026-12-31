@@ -8,7 +8,7 @@ from urllib.parse import unquote_plus
 import httpx
 import pytest
 
-from app.media_provider import PlaybackError, ProviderError
+from app.media_provider import NotFoundError, PlaybackError, ProviderError
 from app.plex_client import PlexClient
 from app.provider_factory import get_media_provider
 
@@ -38,9 +38,7 @@ class FakePlex:
             for k in range(101, 109)
         }
         self.sections = [{"key": "1", "title": "Movies", "type": "movie"}, {"key": "2", "title": "TV", "type": "show"}]
-        self.section_items = {"1": [], "2": []}
-        self.genres = {"1": [], "2": []}
-        self.hubs = []
+        self.playlists = {}
         self.sessions = []
         self.clients = []
         self.queues = {}
@@ -89,18 +87,17 @@ class FakePlex:
             return container(token="transient-token")
         if path == "/library/sections":
             return container(Directory=self.sections)
-        if match := re.fullmatch(r"/library/sections/(\d+)/genre", path):
-            return container(Directory=self.genres[match[1]])
-        if match := re.fullmatch(r"/library/sections/(\d+)/all", path):
-            found = self.section_items[match[1]]
-            if "title" in q:
-                found = [i for i in found if q["title"].lower() in i["title"].lower()]
-            if "genre" in q:
-                found = [i for i in found if i.get("genre_id") in q["genre"].split(",")]
+        if path == "/playlists":
+            assert q["playlistType"] == "video"
+            return container(size=len(self.playlists), Metadata=[
+                {"ratingKey": key, "title": f"Playlist {key}", "leafCount": len(items), "duration": 90_000,
+                 "composite": f"/playlists/{key}/composite/17"} for key, items in self.playlists.items()])
+        if match := re.fullmatch(r"/playlists/(\d+)/items", path):
+            if match[1] not in self.playlists:
+                return httpx.Response(404)
+            found = [{"ratingKey": key} for key in self.playlists[match[1]]]
             start, size = int(q["X-Plex-Container-Start"]), int(q["X-Plex-Container-Size"])
             return container(totalSize=len(found), Metadata=found[start:start + size])
-        if path == "/hubs/search":
-            return container(Hub=self.hubs)
         if match := re.fullmatch(r"/library/metadata/(\d+)(/children)?", path):
             item = self.items.get(match[1])
             if not item:
@@ -479,10 +476,6 @@ async def test_state_unknown_when_the_server_cannot_say(plex, down):
 
 # --- Library ----------------------------------------------------------------
 
-def movie(key, title, **extra):
-    return {"ratingKey": key, "type": "movie", "title": title, "duration": 5_400_000, **extra}
-
-
 async def test_runtime_marks_missing_and_unknown(plex):
     del plex.items["102"]["duration"]
     ids = ["101", "102", "999", "0123456789abcdef0123456789abcdef", "../../identity"]
@@ -494,58 +487,12 @@ async def test_runtime_marks_missing_and_unknown(plex):
 async def test_library_failures_are_not_empty_results(plex, down):
     plex.down = down
     client = make()
-    for call in (client.search_media(), client.search_media("x"), client.get_seasons("1"),
-                 client.get_episodes("1", "2"), client.get_sessions(), client.get_items_runtime(["101"])):
+    for call in (client.list_playlists(), client.get_playlist_items("1"), client.get_sessions(), client.get_items_runtime(["101"])):
         with pytest.raises(ProviderError):
             await call
     assert (await client.test_connection())["connected"] is False
     assert await client.list_tv_candidates() == []
     assert await client.find_tv_session()  # The TV itself still answers
-
-
-async def test_browse_pages_through_everything_sorted_by_name(plex):
-    plex.section_items["1"] = [movie(str(n), f"Film {n:04}") for n in range(450)][::-1]
-    plex.section_items["2"] = [{"ratingKey": "9000", "type": "show", "title": "film 0002a"}]
-    results = await make().search_media()
-    names = [r["name"] for r in results]
-    assert len(results) == 451 and names == sorted(names, key=str.casefold)
-    assert results[0] == {"id": "0", "name": "Film 0000", "type": "Movie", "year": None, "overview": "",
-                          "runtime_minutes": 90, "image_tag": None, "genres": []}
-    assert len(await make().search_media(limit=10)) == 10
-
-
-async def test_text_search_respects_media_type_and_adds_fuzzy_matches(plex):
-    plex.section_items["1"] = [movie("1", "Spider-Man"), movie("2", "The Spider"), movie("3", "Other")]
-    plex.section_items["2"] = [{"ratingKey": "4", "type": "show", "title": "Spider Show"}]
-    plex.hubs = [
-        {"type": "movie", "Metadata": [movie("1", "Spider-Man", librarySectionID=1)]},
-        {"type": "show", "Metadata": [{"ratingKey": "4", "type": "show", "title": "Spider Show", "librarySectionID": 2}]},
-        {"type": "actor", "Directory": [{"tag": "Spider"}]},
-    ]
-    assert [r["id"] for r in await make().search_media("spider ", "Movie")] == ["1", "2"]
-    assert [r["id"] for r in await make().search_media("spider man", "Movie")] == ["1"]
-    assert [r["id"] for r in await make().search_media("spider", "Series")] == ["4"]
-
-
-async def test_anime_is_a_library_or_a_genre(plex):
-    plex.sections.append({"key": "3", "title": "Anime Movies", "type": "movie"})
-    plex.section_items = {
-        "1": [movie("1", "Akira", genre_id="77"), movie("2", "Heat")], "2": [], "3": [movie("3", "Zeta")],
-    }
-    plex.genres = {"1": [{"key": "77", "title": "Anime"}], "2": [{"key": "5", "title": "Drama"}], "3": []}
-    results = await make().search_media(category="anime")
-    assert [r["id"] for r in results] == ["1", "3"] and all(r["genres"] == ["Anime"] for r in results)
-
-
-async def test_seasons_and_episodes(plex):
-    plex.items["200"] = {"children": [
-        {"title": "All episodes"}, {"ratingKey": 201, "type": "season", "title": "Season 1", "index": 1}]}
-    plex.items["201"] = {"children": [
-        {"ratingKey": 202, "type": "episode", "title": "Pilot", "index": 1, "parentIndex": 1, "duration": 1_500_000}]}
-    assert [s["id"] for s in await make().get_seasons("200")] == ["201"]
-    assert (await make().get_episodes("200", "201"))[0]["runtime_minutes"] == 25
-    with pytest.raises(ProviderError):
-        await make().get_seasons("../../identity")
 
 
 async def test_connection_test(plex):
@@ -561,6 +508,18 @@ async def test_tv_candidates(plex):
     ]
     assert await make().list_tv_candidates() == [
         {"name": "TCL Smart TV Pro", "ip": TV, "client": "Plex for Android (TV)"}]
+
+
+async def test_playlists(plex):
+    plex.playlists = {"7": [str(n) for n in range(450)], "8": []}
+    first, empty = await make().list_playlists()
+    assert first == {"id": "7", "name": "Playlist 7", "items_count": 450, "runtime_seconds": 90, "image_tag": "/playlists/7/composite/17"}
+    assert empty["items_count"] == 0
+    assert await make().get_playlist_items("7") == plex.playlists["7"]
+    assert httpx.URL(make().get_image_url("7", first["image_tag"])).params["url"] == first["image_tag"]
+    for gone in ("9", "../accounts"):
+        with pytest.raises(NotFoundError):
+            await make().get_playlist_items(gone)
 
 
 # --- Secrets ----------------------------------------------------------------
@@ -589,7 +548,7 @@ async def test_tokens_stay_out_of_urls_and_logs(plex, caplog):
     caplog.set_level(logging.DEBUG)
     client = make()
     plex.tv_play = httpx.ConnectError("x")
-    await client.search_media("a")
+    await client.list_playlists()
     await client.play_on_session(TV_ID, ["101"], audio_language="eng")
     await client.stop_session(TV_ID)
     assert "secret-token" not in caplog.text and "transient-token" not in caplog.text

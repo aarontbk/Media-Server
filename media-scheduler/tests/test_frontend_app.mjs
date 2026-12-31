@@ -149,7 +149,7 @@ test('every data-action in a template has a handler', () => {
     for (const [, list] of source.matchAll(/actions: (\[\[.*?\]\])/g)) for (const [, action] of list.matchAll(/\['([a-z-]+)',/g)) actions.add(action);
     const handled = [...actions].filter((a) => new RegExp(`(?:^|[\\s{,])(?:async )?(?:'${a}'|${a})(?::|\\()`, 'm').test(source));
     same([...actions].filter((a) => !handled.includes(a)), []);
-    assert.ok(actions.size > 15);
+    assert.ok(actions.size > 10);
 });
 
 test('toast types and mobile field sizes are styled', () => {
@@ -396,58 +396,45 @@ test('connecting shows the TV as ready straight away', async () => {
 });
 
 // --- Requests ---
-test('an older search answer never replaces a newer one', async () => {
-    const answers = { old: deferred(), new: deferred() };
-    const { run, el } = loadApp({ routes: (url) => answers[new URL(url, 'http://x').searchParams.get('q')].promise });
-    run("state.library.query = 'old'");
-    const first = run('loadLibraryMedia()');
-    run("state.library.query = 'new'");
-    const second = run('loadLibraryMedia()');
-    answers.new.resolve({ body: [{ id: '2', name: 'New result', type: 'Movie' }] });
-    el('mediaContainer').children = [new FakeElement()];
+const playlist = (name, extra = {}) => ({ id: `id-${name}`, name, items_count: 2, total_runtime_minutes: 52, media_provider: 'plex', ...extra });
+
+test('an older playlist answer never replaces a newer one', async () => {
+    const answers = [deferred(), deferred()];
+    let asked = 0;
+    const { run, el } = loadApp({ routes: () => answers[asked++].promise });
+    const first = run('loadPlaylists()');
+    const second = run('loadPlaylists()');
+    answers[1].resolve({ body: [playlist('New')] });
     await second;
-    answers.old.resolve({ body: [{ id: '1', name: 'Old result', type: 'Movie' }] });
+    answers[0].resolve({ body: [playlist('Old')] });
     await first;
-    assert.match(el('mediaContainer').innerHTML, /New result/);
-    assert.doesNotMatch(el('mediaContainer').innerHTML, /Old result/);
+    assert.match(el('playlistsGrid').innerHTML, /New/);
+    assert.doesNotMatch(el('playlistsGrid').innerHTML, /Old/);
 });
 
-test('a library answer that lands late does not cover an open series', async () => {
-    const library = deferred();
-    const { run, el } = loadApp({ routes: (url) => (url.startsWith('/api/search') ? library.promise : { body: [] }) });
-    el('seriesHero').querySelector = () => new FakeElement();
-    const loading = run('loadLibraryMedia()');
-    const opening = run("openSeriesDrilldown({ id: '7', name: 'Show', type: 'Series' })");
-    library.resolve({ body: [{ id: '1', name: 'Movie', type: 'Movie' }] });
-    await Promise.all([loading, opening]);
-    assert.equal(el('seriesView').classes.has('hidden'), false);
-    assert.equal(el('mediaContainer').classes.has('hidden'), true);
-    assert.equal(run('state.library.interrupted'), true, 'going back reloads the grid');
-});
-
-test('library errors, empty results and empty searches look different', async () => {
-    const show = async (answer, query = '') => {
+test('playlist errors, empty lists and lists look different, and name the server', async () => {
+    const show = async (answer) => {
         const { run, el } = loadApp({ routes: () => answer });
-        run('state').library.query = query;
-        await run('loadLibraryMedia()');
-        return el('mediaContainer').innerHTML;
+        run("state.settings = { media_provider: 'plex' }");
+        await run('loadPlaylists()');
+        assert.match(el('playlistsSourceNote').textContent, /playlists in Plex/);
+        return el('playlistsGrid').innerHTML;
     };
     assert.match(await show({ status: 502, body: { detail: 'Plex is not answering' } }), /did not load[\s\S]*Plex is not answering[\s\S]*Try again/);
-    assert.match(await show({ status: 502, body: '<html>Bad gateway</html>' }), /error 502/);
-    assert.match(await show({ body: [] }), /Nothing here yet/);
-    assert.match(await show({ body: [] }, '<zz>'), /Nothing found for &quot;&lt;zz&gt;&quot;/);
+    assert.match(await show({ body: [] }), /No playlists in Plex/);
+    assert.match(await show({ body: [playlist('<b>')] }), /&lt;b&gt;[\s\S]*2 items · 52m[\s\S]*Schedule[\s\S]*Play now/);
 });
 
 test('double-clicking a submit button sends one request', async () => {
     const answer = deferred();
     const { run, el, requests } = loadApp({ routes: () => answer.promise });
-    el('playlistNameInput').value = 'Friday';
-    const first = run('savePlaylistForm()');
-    const second = run('savePlaylistForm()');
+    run("state.selectedMedia = { id: '1', name: 'Friday', type: 'Playlist', target_type: 'playlist' }");
+    const first = run('handleInstantPlay()');
+    const second = run('handleInstantPlay()');
     answer.resolve({ status: 500, body: { detail: 'Disk full' } });
     await Promise.all([first, second]);
     assert.equal(requests.length, 1);
-    assert.equal(el('savePlaylistFormBtn').getAttribute('aria-disabled'), null, 'usable again after an error');
+    assert.equal(el('instantPlayBtn').getAttribute('aria-disabled'), null, 'usable again after an error');
 });
 
 test('settings: nothing typed is overwritten, and a value the server dropped is not reported as saved', async () => {

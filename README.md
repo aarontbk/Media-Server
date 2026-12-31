@@ -15,5 +15,8 @@ This repository contains the configuration and source code for the home media se
 2. **Media Scheduler** (media-scheduler/)
    - FastAPI + APScheduler for automated playback scheduling
    - Network ADB integration with Android TV (Port 5555)
-   - Jellyfin API integration for search and playback trigger
+   - Plays playlists made in Jellyfin or Plex
    - Web frontend UI (Port 8081)
+
+3. **Jellyfin plugin** (jellyfin-plugin/)
+   - Schedule and play playlists from Jellyfin's Dashboard

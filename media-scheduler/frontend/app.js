@@ -4,7 +4,6 @@
 // dialogs/toasts, then one block per view, then event wiring and polling.
 
 // --- Constants ---
-const PAGE_SIZE = 60;
 const MIN_LEAD_SECONDS = 15;
 const MAX_ATTEMPTS = 3;
 const POLL_MS = { starting: 2000, playing: 5000, idle: 30000, reconnect: 3000, reconnectMax: 15000 };
@@ -541,28 +540,6 @@ function fallbackLabel(item) {
     return item.type ? String(item.type).toUpperCase() : 'MEDIA';
 }
 
-/** Episodes are stored under "Series - S1E2: Title" so they read well outside their series. */
-function episodeItem(series, episode) {
-    const code = `S${episode.season_number ?? 1}E${episode.episode_number ?? 1}`;
-    return {
-        id: episode.id,
-        name: `${series.name} - ${code}: ${episode.name}`,
-        type: 'Episode',
-        image_tag: episode.image_tag || null,
-        runtime_minutes: episode.runtime_minutes || null,
-    };
-}
-
-function playlistItemPayload(item) {
-    return {
-        jellyfin_item_id: item.id,
-        name: item.name,
-        item_type: item.type || 'Movie',
-        image_tag: item.image_tag || null,
-        runtime_minutes: item.runtime_minutes || null,
-    };
-}
-
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** Hands out request slots where starting a new one aborts and outdates the previous one. */
@@ -589,7 +566,7 @@ function createLatest() {
 
 // --- Application State ---
 const state = {
-    activeView: 'browser', // 'browser' | 'playlists' | 'timeline'
+    activeView: 'playlists', // 'playlists' | 'timeline'
     connected: true,
     pollFailures: 0,
     clockSkewMs: 0,
@@ -600,17 +577,8 @@ const state = {
     dirtyFields: new Set(), // settings inputs edited since the dialog opened
     jellyfinUsers: null,
 
-    library: { type: 'Movie,Series', category: '', query: '', items: new Map(), offset: 0, total: 0, scrollY: 0 },
-    series: null, // { item, episodes: Map }
     playlists: [],
-    openPlaylistId: null, // set while the playlist detail page is showing
-    currentPlaylist: null,
-    playlistCheck: '', // library check of the open playlist: 'checking' | 'done' | 'failed'
-    playlistEditing: false,
-    playlistAvailability: new Map(), // playlist item id -> true | false | null
-    editingPlaylistId: null,
-    picker: null, // { playlistId, items: Map, offset, total, series, seasons, seasonId, episodes }
-    targetForPlaylist: null,
+    playlistsState: { loaded: false, error: '', failedOffline: false },
 
     selectedMedia: null, // what the schedule dialog is about
     editingJob: null,
@@ -636,13 +604,7 @@ const state = {
 
 const latest = {
     settings: createLatest(),
-    library: createLatest(),
-    seasons: createLatest(),
-    episodes: createLatest(),
     playlists: createLatest(),
-    playlistDetail: createLatest(),
-    playlistOptions: createLatest(),
-    picker: createLatest(),
     schedule: createLatest(),
     history: createLatest(),
     tv: createLatest(),
@@ -664,20 +626,9 @@ const ELEMENT_IDS = [
     'appShell', 'headerStatusDot', 'headerStatusLabel', 'tvStatusPill', 'openSettingsBtn',
     'connectionBar', 'connectionText', 'setupBanner', 'bannerMsg', 'bannerActionBtn',
     'healthBanner', 'healthBannerText', 'tvMoveBanner', 'tvMoveText', 'tvMoveUseBtn', 'tvMoveDismissBtn',
-    'pendingCountBadge', 'playlistsCountBadge', 'browserView', 'playlistsView', 'timelineView',
-    // Library
-    'searchInput', 'clearSearchBtn', 'refreshMediaBtn', 'mediaContainer', 'loadMoreWrap', 'loadMoreBtn', 'libraryCount',
-    'seriesView', 'backToLibraryBtn', 'seriesHero', 'seasonsSlider', 'episodesList',
+    'pendingCountBadge', 'playlistsCountBadge', 'playlistsView', 'timelineView',
     // Playlists
-    'playlistsMainContainer', 'playlistsGrid', 'emptyPlaylistsState', 'openCreatePlaylistBtn', 'createFirstPlaylistBtn',
-    'playlistDetailView', 'backToPlaylistsBtn', 'openAddItemsToPlaylistBtn', 'editPlaylistInfoBtn', 'deletePlaylistBtn',
-    'playlistHero', 'playlistCheckNote', 'playPlaylistNowBtn', 'schedulePlaylistBtn', 'playlistItemsList',
-    'browseAddItemsModal', 'browseAddItemsModalTitle', 'closeBrowseAddItemsModal', 'closeBrowseAddItemsBtn',
-    'playlistSearchInput', 'playlistPickerContainer',
-    'addToPlaylistModal', 'closeAddToPlaylistModal', 'addToPlaylistMediaCard', 'targetPlaylistSelect',
-    'newPlaylistInlineName', 'cancelAddToPlaylistBtn', 'confirmAddToPlaylistBtn',
-    'playlistFormModal', 'closePlaylistFormModal', 'playlistFormModalTitle', 'playlistNameInput', 'playlistDescInput',
-    'cancelPlaylistFormBtn', 'savePlaylistFormBtn',
+    'playlistsSourceNote', 'refreshPlaylistsBtn', 'playlistsGrid',
     // Schedule dialog
     'scheduleModal', 'scheduleModalTitle', 'closeScheduleModal', 'modalMediaCard', 'recurrenceToggleGroup',
     'timingOnceSection', 'timingRecurringSection', 'scheduleDatetime', 'weeklyDayGroup', 'scheduleWeeklyDay',
@@ -706,7 +657,6 @@ const elements = Object.fromEntries(ELEMENT_IDS.map((id) => [id, document.getEle
 
 const elementLists = {
     viewTabs: document.querySelectorAll('.view-tab'),
-    filterChips: document.querySelectorAll('.filter-chip'),
     presetButtons: document.querySelectorAll('.btn-preset'),
     settingsTabs: document.querySelectorAll('.settings-tab'),
     settingsPanels: document.querySelectorAll('.settings-panel'),
@@ -848,7 +798,7 @@ function handleImageError(event) {
     if (img.tagName !== 'IMG' || !img.dataset.fallback) return;
     failedImages.add(img.getAttribute('src'));
     const tile = document.createElement('div');
-    tile.className = img.className.replace('poster-img', 'poster-fallback');
+    tile.className = img.className;
     tile.setAttribute('aria-hidden', 'true');
     tile.textContent = img.dataset.fallback;
     img.replaceWith(tile);
@@ -1047,29 +997,7 @@ const api = {
     launchSamsungApp: (appId) => request('/api/tv/samsung/launch-app', { method: 'POST', body: { app_id: appId }, fallback: 'Could not open the app' }),
     sendSamsungKey: (key) => request('/api/tv/samsung/key', { method: 'POST', body: { key }, fallback: 'The TV did not accept the key' }),
 
-    async fetchMedia({ query = '', type = 'Movie,Series', category = '', offset = 0, signal }) {
-        const path = withQuery('/api/search', { q: query.trim(), type, category, limit: PAGE_SIZE, offset });
-        const { data, headers } = await requestFull(path, { signal, fallback: 'Could not load the library' });
-        const items = data || [];
-        const counted = Number.parseInt(headers.get('X-Total-Count') ?? '', 10);
-        return { items, total: Number.isNaN(counted) ? offset + items.length : counted };
-    },
-    getSeasons: (seriesId, signal) => request(`/api/series/${seg(seriesId)}/seasons`, { signal, fallback: 'Could not load the seasons' }),
-    getEpisodes: (seriesId, seasonId, signal) => request(
-        withQuery(`/api/series/${seg(seriesId)}/episodes`, { season_id: seasonId }), { signal, fallback: 'Could not load the episodes' }),
-
     getPlaylists: (signal) => request('/api/playlists', { signal, fallback: 'Could not load the playlists' }),
-    getPlaylist: (id, { check = false, signal } = {}) => request(
-        withQuery(`/api/playlists/${seg(id)}`, { check: check ? 'true' : '' }), { signal, fallback: 'Could not load the playlist' }),
-    createPlaylist: (data) => request('/api/playlists', { method: 'POST', body: data, fallback: 'Could not create the playlist' }),
-    updatePlaylist: (id, data) => request(`/api/playlists/${seg(id)}`, { method: 'PUT', body: data, fallback: 'Could not update the playlist' }),
-    deletePlaylist: (id, force = false) => request(
-        withQuery(`/api/playlists/${seg(id)}`, { force: force ? 'true' : '' }), { method: 'DELETE', fallback: 'Could not delete the playlist' }),
-    addItemToPlaylist: (id, item) => request(`/api/playlists/${seg(id)}/items`, { method: 'POST', body: item, fallback: 'Could not add the item' }),
-    removeItemFromPlaylist: (id, itemId) => request(
-        `/api/playlists/${seg(id)}/items/${seg(itemId)}`, { method: 'DELETE', fallback: 'Could not remove the item' }),
-    reorderPlaylist: (id, itemIds) => request(
-        `/api/playlists/${seg(id)}/reorder`, { method: 'POST', body: { item_ids: itemIds }, fallback: 'Could not change the order' }),
     playPlaylistNow: (id, options = {}) => request(
         `/api/playlists/${seg(id)}/play-now`, { method: 'POST', body: { auto_turn_off: true, ...options }, fallback: 'Could not start the playlist' }),
 
@@ -1081,332 +1009,80 @@ const api = {
     skipNext: (id, skip) => request(`/api/schedule/${seg(id)}/skip-next`, { method: 'POST', body: { skip }, fallback: 'Could not change the schedule' }),
     runJob: (id) => request(`/api/schedule/${seg(id)}/run`, { method: 'POST', fallback: 'Could not start playback' }),
     stopJob: (id, sleepTv) => request(`/api/schedule/${seg(id)}/stop`, { method: 'POST', body: { sleep_tv: sleepTv }, fallback: 'Could not stop playback' }),
-    playNow: (data) => request('/api/play-now', { method: 'POST', body: data, fallback: 'Could not start playback' }),
     getHistory: (signal) => request(withQuery('/api/history', { limit: HISTORY_LIMIT }), { signal, fallback: 'Could not load the history' }),
 };
 
-// --- Library ---
-function showLibraryGrid() {
-    latest.seasons.cancel();
-    latest.episodes.cancel();
-    state.series = null;
-    show(elements.seriesView, false);
-    show(elements.mediaContainer);
-}
-
-async function loadLibraryMedia({ append = false } = {}) {
-    const lib = state.library;
-    const req = latest.library.start();
-    lib.failedOffline = false;
-    lib.interrupted = false;
-    showLibraryGrid();
-
-    const grid = elements.mediaContainer.querySelector('.media-grid');
-    if (!append) {
-        lib.offset = 0;
-        show(elements.loadMoreWrap, false);
-        // Keep the old results on screen, dimmed, instead of flashing a spinner on every keystroke.
-        if (grid) grid.style.opacity = '0.4';
-        else setHtml(elements.mediaContainer, loadingBox('Loading library...'));
-    }
-
-    try {
-        const { items, total } = await api.fetchMedia({ ...lib, signal: req.signal });
-        if (!req.isCurrent()) return;
-        lib.total = total;
-        lib.offset += items.length;
-        if (append) appendMediaCards(items);
-        else renderMediaGrid(items);
-        if (!items.length) lib.total = lib.offset; // the server has nothing more, whatever the count said
-        renderLoadMore();
-    } catch (err) {
-        if (!req.isCurrent()) return;
-        if (append) {
-            reportError(err);
-            return;
-        }
-        lib.failedOffline = err.network;
-        setHtml(elements.mediaContainer, messageBox({
-            title: 'The library did not load',
-            text: err.message,
-            actions: [['retry', 'Try again'], ['settings', 'Media server settings']],
-            alert: true,
-        }));
-    } finally {
-        req.done();
-    }
-}
-
-function renderLoadMore() {
-    const { offset, total } = state.library;
-    show(elements.loadMoreWrap, offset > 0);
-    show(elements.loadMoreBtn, offset < total);
-    setText(elements.libraryCount, offset < total ? `Showing ${offset} of ${total}` : plural(total, 'title'));
-}
-
-function renderMediaGrid(items) {
-    const lib = state.library;
-    lib.items = new Map(items.map((item) => [String(item.id), item]));
-    if (items.length) {
-        setHtml(elements.mediaContainer, html`<div class="media-grid">${items.map(mediaCard)}</div>`);
-        elements.mediaContainer.firstElementChild.style.opacity = '';
-        return;
-    }
-    if (lib.query) {
-        setHtml(elements.mediaContainer, messageBox({
-            title: `Nothing found for "${lib.query}"`,
-            text: 'Check the spelling, or choose All to search movies and shows.',
-            actions: [['clear-search', 'Clear search']],
-        }));
-    } else {
-        setHtml(elements.mediaContainer, messageBox({
-            title: 'Nothing here yet',
-            text: `${providerName(state.settings.media_provider)} returned no titles for this filter. If that looks wrong, check the media server in Settings.`,
-            actions: [['retry', 'Reload'], ['settings', 'Media server settings']],
-        }));
-    }
-}
-
-function appendMediaCards(items) {
-    const grid = elements.mediaContainer.querySelector('.media-grid');
-    const fresh = items.filter((item) => !state.library.items.has(String(item.id)));
-    if (!grid || !fresh.length) return;
-    fresh.forEach((item) => state.library.items.set(String(item.id), item));
-    const hadFocus = document.activeElement === elements.loadMoreBtn;
-    const firstNew = grid.children.length;
-    grid.insertAdjacentHTML('beforeend', toMarkup(fresh.map(mediaCard)));
-    elements.mediaContainer.renderedMarkup = null;
-    if (hadFocus) grid.children[firstNew].querySelector('button').focus({ preventScroll: true });
-}
-
-function mediaCard(item) {
-    const isSeries = item.type === 'Series';
-    const isAnime = (item.genres || []).some((g) => String(g).toLowerCase() === 'anime') || state.library.category === 'anime';
-    const kind = isSeries ? 'Series' : 'Movie';
-    const badge = isAnime ? (isSeries ? 'Anime' : 'Anime Movie') : kind;
-    const meta = [item.year, formatRuntime(item.runtime_minutes)].filter(Boolean).join(' · ');
-    const url = item.image_tag ? getImageUrl(item.id, item.image_tag) : '';
-    return html`
-        <div class="media-card flex flex-col" data-key="${item.id}">
-            <button class="poster-wrapper" data-action="${isSeries ? 'open-series' : 'schedule'}" aria-label="${isSeries ? 'Show episodes of' : 'Schedule'} ${item.name}">
-                ${url && !failedImages.has(url)
-                    ? html`<img class="poster-img" src="${url}" alt="" loading="lazy" data-fallback="${kind}">`
-                    : html`<span class="poster-fallback" aria-hidden="true">${kind}</span>`}
-                <span class="media-type-badge">${badge}</span>
-            </button>
-            <div class="mt-2.5 space-y-1">
-                <div class="text-xs font-semibold text-white truncate" title="${item.name}">${item.name}</div>
-                <div class="text-[11px] text-slate-400">${meta || ' '}</div>
-                <div class="flex gap-1.5 pt-1">
-                    ${isSeries
-                        ? html`<button class="btn btn-secondary flex-1" data-action="open-series">Episodes</button>`
-                        : html`<button class="btn btn-primary flex-1" data-action="schedule">Schedule</button>
-                               <button class="btn btn-secondary flex-1" data-action="add">+ Playlist</button>`}
-                </div>
-            </div>
-        </div>`;
-}
-
-const libraryActions = {
-    'open-series': (button) => openSeriesDrilldown(libraryItem(button)),
-    schedule: (button) => openScheduleModal({ ...libraryItem(button), target_type: 'media' }),
-    add: (button) => openAddToPlaylistModal(libraryItem(button)),
-    retry: () => loadLibraryMedia(),
-    settings: () => openSettingsModal('media-tab'),
-    'clear-search': () => setSearch(''),
-};
-
-function libraryItem(button) {
-    return state.library.items.get(button.closest('[data-key]').dataset.key);
-}
-
-function setSearch(text) {
-    clearTimeout(searchTimer);
-    if (elements.searchInput.value.trim() !== text) elements.searchInput.value = text;
-    show(elements.clearSearchBtn, Boolean(text));
-    if (state.library.query === text && !state.series) return;
-    state.library.query = text;
-    loadLibraryMedia();
-}
-
-let searchTimer = null;
-let pickerSearchTimer = null;
-
-// --- Series Drill-down View ---
-async function openSeriesDrilldown(series) {
-    // A library request still in flight must not cover the series page when it lands.
-    state.library.interrupted = latest.library.pending;
-    latest.library.cancel();
-    state.library.scrollY = window.scrollY;
-    state.series = { item: series, episodes: new Map(), seasonId: null };
-    show(elements.mediaContainer, false);
-    show(elements.loadMoreWrap, false);
-    show(elements.seriesView);
-    window.scrollTo(0, 0);
-
-    setHtml(elements.seriesHero, html`
-        <div class="flex gap-4 items-start">
-            ${series.image_tag ? thumb(series, 'thumb-hero') : ''}
-            <div class="space-y-1.5 min-w-0">
-                <h2 class="text-xl font-bold text-white tracking-tight" tabindex="-1">${series.name}</h2>
-                <div class="text-xs text-slate-400">${[series.year, 'TV Series'].filter(Boolean).join(' · ')}</div>
-                <p class="text-xs text-slate-300 leading-relaxed max-w-2xl">${series.overview}</p>
-            </div>
-        </div>`);
-    elements.seriesHero.querySelector('h2').focus({ preventScroll: true });
-    await loadSeasons();
-}
-
-async function loadSeasons() {
-    const { item } = state.series;
-    const req = latest.seasons.start();
-    latest.episodes.cancel();
-    setHtml(elements.episodesList, '');
-    setHtml(elements.seasonsSlider, loadingBox('Loading seasons...', true));
-    try {
-        const seasons = await api.getSeasons(item.id, req.signal) || [];
-        if (!req.isCurrent()) return;
-        if (!seasons.length) {
-            setHtml(elements.seasonsSlider, messageBox({ title: 'No seasons found', text: 'The media server lists no seasons for this show.', compact: true }));
-            return;
-        }
-        setHtml(elements.seasonsSlider, seasons.map((season) => html`
-            <button class="btn season-btn rounded-full whitespace-nowrap" data-action="season" data-id="${season.id}">${season.name || `Season ${season.season_number ?? 1}`}</button>`));
-        loadSeasonEpisodes(seasons[0].id);
-    } catch (err) {
-        if (!req.isCurrent()) return;
-        setHtml(elements.seasonsSlider, messageBox({
-            title: 'The seasons did not load', text: err.message, actions: [['retry', 'Try again']], compact: true, alert: true,
-        }));
-    } finally {
-        req.done();
-    }
-}
-
-async function loadSeasonEpisodes(seasonId) {
-    const { series } = state;
-    const req = latest.episodes.start();
-    series.seasonId = String(seasonId);
-    elements.seasonsSlider.querySelectorAll('.season-btn').forEach((btn) => {
-        const active = btn.dataset.id === series.seasonId;
-        btn.classList.toggle('btn-primary', active);
-        btn.classList.toggle('btn-secondary', !active);
-        btn.setAttribute('aria-pressed', String(active));
-    });
-    setHtml(elements.episodesList, loadingBox('Loading episodes...', true));
-
-    try {
-        const episodes = await api.getEpisodes(series.item.id, seasonId, req.signal) || [];
-        if (!req.isCurrent()) return;
-        series.episodes = new Map(episodes.map((ep) => [String(ep.id), episodeItem(series.item, ep)]));
-        setHtml(elements.episodesList, episodes.length ? episodes.map((ep) => episodeRow(ep, html`
-            <button class="btn btn-primary" data-action="schedule">Schedule</button>
-            <button class="btn btn-secondary" data-action="add">+ Playlist</button>`))
-            : messageBox({ title: 'No episodes in this season', compact: true }));
-    } catch (err) {
-        if (!req.isCurrent()) return;
-        setHtml(elements.episodesList, messageBox({
-            title: 'The episodes did not load', text: err.message, actions: [['retry', 'Try again']], compact: true, alert: true,
-        }));
-    } finally {
-        req.done();
-    }
-}
-
-function episodeRow(ep, buttons, note = '') {
-    const overview = ep.overview && ep.overview.length > 100 ? `${ep.overview.slice(0, 100)}...` : ep.overview;
-    return html`
-        <div class="row-card stackable" data-key="${ep.id}">
-            <div class="w-9 h-9 rounded bg-[#1a1d27] text-indigo-300 font-bold text-xs flex items-center justify-center flex-shrink-0">E${ep.episode_number ?? 1}</div>
-            <div class="row-main">
-                <div class="row-name">${ep.name}</div>
-                <div class="row-sub">${[formatRuntime(ep.runtime_minutes), note, overview].filter(Boolean).join(' · ')}</div>
-            </div>
-            <div class="row-actions">${buttons}</div>
-        </div>`;
-}
-
-const seriesActions = {
-    season: (button) => loadSeasonEpisodes(button.dataset.id),
-    retry: () => (state.series.seasonId ? loadSeasonEpisodes(state.series.seasonId) : loadSeasons()),
-    schedule: (button) => openScheduleModal({ ...seriesEpisode(button), target_type: 'media' }),
-    add: (button) => openAddToPlaylistModal(seriesEpisode(button)),
-};
-
-function seriesEpisode(button) {
-    return state.series.episodes.get(button.closest('[data-key]').dataset.key);
-}
-
-function backToLibrary() {
-    const { interrupted, scrollY } = state.library;
-    showLibraryGrid();
-    if (interrupted || !elements.mediaContainer.querySelector('.media-grid')) {
-        loadLibraryMedia();
-        return;
-    }
-    renderLoadMore();
-    window.scrollTo(0, scrollY);
-}
-
-// --- Playlists View Management ---
-function showPlaylistsOverview() {
-    latest.playlistDetail.cancel();
-    state.openPlaylistId = null;
-    state.currentPlaylist = null;
-    show(elements.playlistDetailView, false);
-    show(elements.playlistsMainContainer);
-}
-
-async function loadPlaylists({ quiet = false } = {}) {
+// --- Playlists: read from the media server in use, which is where they are made ---
+async function loadPlaylists() {
     const req = latest.playlists.start();
-    if (!quiet) {
-        showPlaylistsOverview();
-        if (!elements.playlistsGrid.querySelector('.playlist-card')) setHtml(elements.playlistsGrid, loadingBox('Loading playlists...'));
-        show(elements.emptyPlaylistsState, false);
-    }
     try {
         const playlists = await api.getPlaylists(req.signal) || [];
         if (!req.isCurrent()) return;
         state.playlists = playlists;
-        show(elements.playlistsCountBadge, playlists.length > 0);
-        setText(elements.playlistsCountBadge, String(playlists.length));
-        show(elements.emptyPlaylistsState, playlists.length === 0);
-        setHtml(elements.playlistsGrid, playlists.map(playlistCard));
+        state.playlistsState = { loaded: true, error: '', failedOffline: false };
     } catch (err) {
-        if (!req.isCurrent() || quiet) return;
-        setHtml(elements.playlistsGrid, html`<div class="col-span-full">${messageBox({
-            title: 'The playlists did not load', text: err.message, actions: [['retry', 'Try again']], alert: true,
-        })}</div>`);
+        if (!req.isCurrent()) return;
+        Object.assign(state.playlistsState, { error: err.message, failedOffline: !err.status });
     } finally {
         req.done();
+    }
+    renderPlaylists();
+}
+
+function renderPlaylists() {
+    const { loaded, error } = state.playlistsState;
+    const server = state.settings.media_provider ? providerName(state.settings.media_provider) : 'your media server';
+    setText(elements.playlistsSourceNote, `These are the video playlists in ${server}. Create and edit them there.`);
+    show(elements.playlistsCountBadge, state.playlists.length > 0);
+    setText(elements.playlistsCountBadge, String(state.playlists.length));
+
+    const wide = (box) => html`<div class="col-span-full">${box}</div>`;
+    if (error) {
+        setHtml(elements.playlistsGrid, wide(messageBox({
+            title: 'The playlists did not load', text: error, actions: [['retry', 'Try again']], alert: true,
+        })));
+    } else if (!loaded) {
+        setHtml(elements.playlistsGrid, wide(loadingBox('Loading playlists...')));
+    } else if (!state.playlists.length) {
+        setHtml(elements.playlistsGrid, wide(messageBox({
+            title: `No playlists in ${server}`,
+            text: `Create a playlist with movies or episodes in ${server}, then refresh this page.`,
+        })));
+    } else {
+        setHtml(elements.playlistsGrid, state.playlists.map(playlistCard));
     }
 }
 
 function playlistCard(pl) {
+    const details = [plural(pl.items_count, 'item'), formatRuntime(pl.total_runtime_minutes)].filter(Boolean).join(' · ');
     return html`
-        <div class="playlist-card bg-[#11131a] hover:bg-[#161922] border border-white/[0.08] rounded-xl p-4 flex flex-col justify-between transition" data-key="${pl.id}">
-            <div class="space-y-1 min-w-0">
-                <h3><button class="playlist-card-title text-sm font-semibold text-white text-left break-words" data-action="open">${pl.name}</button></h3>
-                <p class="text-xs text-slate-400 line-clamp-2">${pl.description || 'No description.'}</p>
+        <div class="playlist-card bg-[#11131a] border border-white/[0.08] rounded-xl p-4 flex flex-col justify-between" data-key="${pl.id}">
+            <div class="flex items-center gap-3 min-w-0">
+                ${thumb({ ...pl, type: 'Playlist' })}
+                <div class="min-w-0">
+                    <h3 class="text-sm font-semibold text-white break-words">${pl.name}</h3>
+                    <p class="text-xs text-slate-400 mt-0.5">${details}</p>
+                </div>
             </div>
-            <div class="pt-3 border-t border-white/[0.08] mt-3 flex items-center justify-between text-xs text-slate-400">
-                <span class="bg-[#1a1d27] px-2 py-0.5 rounded text-[11px] font-medium text-slate-300">${plural(pl.items_count, 'item')}</span>
-                <span>${formatRuntime(pl.total_runtime_minutes) || '0m'}</span>
-            </div>
-            <div class="playlist-card-actions flex flex-wrap gap-1.5 mt-3">
-                <button class="btn btn-primary flex-1" data-action="play">Play</button>
-                <button class="btn btn-secondary flex-1" data-action="schedule">Schedule</button>
-                <button class="btn btn-secondary flex-1" data-action="open">Edit</button>
-                <button class="btn btn-danger" data-action="delete">Delete</button>
+            <div class="flex flex-wrap gap-1.5 mt-4">
+                <button class="btn btn-primary flex-1" data-action="schedule">Schedule</button>
+                <button class="btn btn-secondary flex-1" data-action="play">Play now</button>
             </div>
         </div>`;
 }
 
-const playlistGridActions = {
-    open: (button) => openPlaylistDetail(cardPlaylist(button).id),
-    play: (button) => playPlaylist(cardPlaylist(button), button),
-    schedule: (button) => schedulePlaylist(cardPlaylist(button)),
-    delete: (button) => deletePlaylist(cardPlaylist(button), button),
+const playlistActions = {
+    play(button) {
+        const pl = cardPlaylist(button);
+        return hasItems(pl) ? startRun(pl.name, button, () => api.playPlaylistNow(pl.id)) : undefined;
+    },
+    schedule(button) {
+        const pl = cardPlaylist(button);
+        if (!hasItems(pl)) return;
+        openScheduleModal({
+            id: pl.id, name: pl.name, type: 'Playlist', image_tag: pl.image_tag, runtime_minutes: pl.total_runtime_minutes, target_type: 'playlist',
+        });
+    },
     retry: () => loadPlaylists(),
 };
 
@@ -1418,532 +1094,16 @@ function cardPlaylist(button) {
 /** An empty playlist would only fail later, when nobody is watching. */
 function hasItems(pl) {
     if (pl.items_count > 0) return true;
-    showToast(`"${pl.name}" is empty. Add movies or episodes to it first.`, 'warning');
+    showToast(`"${pl.name}" is empty. Add movies or episodes to it in ${providerName(pl.media_provider)} first.`, 'warning');
     return false;
 }
 
-function playPlaylist(pl, button) {
-    if (!hasItems(pl)) return undefined;
-    return startRun(pl.name, button, () => api.playPlaylistNow(pl.id));
-}
-
-function schedulePlaylist(pl) {
-    if (!hasItems(pl)) return;
-    openScheduleModal({
-        id: pl.id, name: pl.name, type: 'Playlist', runtime_minutes: pl.total_runtime_minutes, target_type: 'playlist',
-    });
-}
-
-async function deletePlaylist(pl, button) {
-    const sure = await confirmDialog({
-        title: `Delete "${pl.name}"?`, text: 'The movies and episodes stay in your library.', confirmLabel: 'Delete playlist', danger: true,
-    });
-    if (!sure) return;
-    await withBusy(button, 'Deleting...', async () => {
-        try {
-            await api.deletePlaylist(pl.id);
-        } catch (err) {
-            if (err.status !== 409) throw err;
-            const force = await confirmDialog({
-                title: `"${pl.name}" is used by schedules`,
-                text: `${err.message.replace(/[.\s]*$/, '.')} Deleting it also removes those schedules, so they will not run.`,
-                confirmLabel: 'Delete playlist and schedules',
-                cancelLabel: 'Keep it',
-                danger: true,
-            });
-            if (!force) return;
-            await api.deletePlaylist(pl.id, true);
-            loadTimeline();
-        }
-        showToast(`Deleted "${pl.name}"`);
-        loadPlaylists();
-    });
-}
-
-async function openPlaylistDetail(playlistId) {
-    const req = latest.playlistDetail.start();
-    const isReload = state.currentPlaylist?.id === playlistId;
-    state.openPlaylistId = playlistId;
-    show(elements.playlistsMainContainer, false);
-    show(elements.playlistDetailView);
-    if (!isReload) {
-        state.currentPlaylist = state.playlists.find((p) => p.id === playlistId) || null;
-        state.playlistAvailability.clear();
-        setHtml(elements.playlistItemsList, '');
-        if (state.currentPlaylist) renderPlaylistDetail();
-        else setHtml(elements.playlistHero, loadingBox('Loading playlist...', true));
-    }
-    state.playlistCheck = 'checking';
-    renderPlaylistCheck();
-
-    try {
-        // Checking every item against the library can take a while, so show the plain list first.
-        const plain = await api.getPlaylist(playlistId, { signal: req.signal });
-        if (!req.isCurrent()) return;
-        applyPlaylist(plain);
-        const checked = await api.getPlaylist(playlistId, { check: true, signal: req.signal });
-        if (!req.isCurrent()) return;
-        state.playlistCheck = 'done';
-        applyPlaylist(checked);
-    } catch (err) {
-        if (!req.isCurrent()) return;
-        state.playlistCheck = 'failed';
-        renderPlaylistCheck();
-        if (!state.currentPlaylist) {
-            setHtml(elements.playlistHero, messageBox({ title: 'The playlist did not load', text: err.message, compact: true, alert: true }));
-        } else reportError(err);
-    } finally {
-        req.done();
-    }
-}
-
-/** Show a playlist returned by the server. Edits do not re-check items, so keep what is known. */
-function applyPlaylist(pl) {
-    for (const item of pl.items) {
-        if (typeof item.available === 'boolean') state.playlistAvailability.set(item.id, item.available);
-    }
-    const stored = state.playlists.findIndex((p) => p.id === pl.id);
-    if (stored >= 0) state.playlists[stored] = pl;
-    if (state.openPlaylistId !== pl.id) return;
-    state.currentPlaylist = pl;
-    renderPlaylistDetail();
-}
-
-const missingItems = (pl) => pl.items.filter((item) => state.playlistAvailability.get(item.id) === false);
-
-function renderPlaylistDetail() {
-    const pl = state.currentPlaylist;
-    setHtml(elements.playlistHero, html`
-        <h2 class="text-xl font-bold text-white tracking-tight break-words" tabindex="-1">${pl.name}</h2>
-        <p class="text-xs text-slate-400">${pl.description || 'No description.'}</p>
-        <div class="flex items-center flex-wrap gap-3 pt-2 text-xs">
-            <span class="bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 px-2.5 py-0.5 rounded-full font-medium">${plural(pl.items_count, 'item')}</span>
-            <span class="text-slate-400">Total: <strong class="text-white font-medium">${formatRuntime(pl.total_runtime_minutes) || '0m'}</strong></span>
-        </div>`);
-    renderPlaylistCheck();
-
-    if (pl.items.length) {
-        elements.playlistItemsList.querySelector('.state-box')?.remove();
-        elements.playlistItemsList.renderedMarkup = null;
-        reconcileList(elements.playlistItemsList, pl.items, (item) => playlistItemRow(item, pl.items));
-    } else {
-        setHtml(elements.playlistItemsList, messageBox({
-            title: 'This playlist is empty', text: 'Add movies or episodes to play them one after another.', actions: [['add-media', 'Add Media']], compact: true,
-        }));
-    }
-}
-
-function renderPlaylistCheck() {
-    const pl = state.currentPlaylist;
-    const missing = pl ? missingItems(pl).length : 0;
-    let content = '';
-    if (missing) {
-        const text = missing === pl.items.length
-            ? 'Nothing in this playlist is in the library any more, so it cannot play.'
-            : `${missing} of ${plural(pl.items.length, 'item')} ${missing === 1 ? 'is' : 'are'} no longer in the library and will be skipped.`;
-        content = html`<div class="note warn flex flex-wrap items-center justify-between gap-2" role="status">
-            <span>${text}</span><button class="btn btn-secondary" data-action="remove-missing">Remove ${missing === 1 ? 'it' : `all ${missing}`}</button></div>`;
-    } else if (state.playlistCheck === 'checking' && pl?.items.length) {
-        content = html`<p class="text-xs text-slate-400 flex items-center gap-2" role="status"><span class="spinner"></span>Checking that every item is still in the library...</p>`;
-    } else if (state.playlistCheck === 'failed' && pl) {
-        content = html`<p class="text-xs text-slate-400">Could not check whether these items are still in the library.</p>`;
-    }
-    setHtml(elements.playlistCheckNote, content);
-}
-
-function playlistItemRow(item, items) {
-    const index = items.indexOf(item);
-    const missing = state.playlistAvailability.get(item.id) === false;
-    const other = item.media_provider && state.settings.media_provider && item.media_provider !== state.settings.media_provider;
-    const media = { id: item.jellyfin_item_id, name: item.name, type: item.item_type, image_tag: item.image_tag };
-    return html`
-        <div class="row-card stackable ${missing ? 'unavailable' : ''}" data-key="${item.id}">
-            <span class="text-xs font-bold text-slate-400 w-5 text-center">${pad2(index + 1)}</span>
-            ${thumb(media)}
-            <div class="row-main">
-                <div class="row-name">${item.name}</div>
-                <div class="row-sub">${[item.item_type || 'Media', formatRuntime(item.runtime_minutes), other ? `added from ${providerName(item.media_provider)}` : ''].filter(Boolean).join(' · ')}</div>
-                ${missing ? html`<span class="chip-status warn">No longer in library</span>` : ''}
-            </div>
-            <div class="row-actions">
-                <button class="btn btn-secondary" data-action="up" aria-label="Move ${item.name} up" ${index === 0 ? new SafeHtml('aria-disabled="true"') : ''}>Up</button>
-                <button class="btn btn-secondary" data-action="down" aria-label="Move ${item.name} down" ${index === items.length - 1 ? new SafeHtml('aria-disabled="true"') : ''}>Down</button>
-                <button class="btn btn-danger" data-action="remove" aria-label="Remove ${item.name}">Remove</button>
-            </div>
-        </div>`;
-}
-
-/** Run one playlist edit at a time and show the playlist the server returns. */
-async function editPlaylist(change) {
-    if (state.playlistEditing || !state.currentPlaylist) return;
-    state.playlistEditing = true;
-    const { id } = state.currentPlaylist;
-    // A detail load in flight predates this edit; its answer must not undo it.
-    const wasChecking = latest.playlistDetail.pending;
-    latest.playlistDetail.cancel();
-    try {
-        const updated = await change(state.currentPlaylist);
-        if (updated) applyPlaylist(updated);
-    } catch (err) {
-        reportError(err);
-        if (state.currentPlaylist?.id === id) openPlaylistDetail(id);
-        return;
-    } finally {
-        state.playlistEditing = false;
-    }
-    if (wasChecking && state.currentPlaylist?.id === id) openPlaylistDetail(id);
-}
-
-function movePlaylistItem(button, step) {
-    const { key } = button.closest('[data-key]').dataset;
-    return editPlaylist((pl) => {
-        const ids = pl.items.map((item) => item.id);
-        const from = ids.indexOf(key);
-        const to = from + step;
-        if (from < 0 || to < 0 || to >= ids.length) return null;
-        [ids[from], ids[to]] = [ids[to], ids[from]];
-        return api.reorderPlaylist(pl.id, ids);
-    });
-}
-
-const playlistDetailActions = {
-    up: (button) => movePlaylistItem(button, -1),
-    down: (button) => movePlaylistItem(button, 1),
-    remove: (button) => editPlaylist((pl) => api.removeItemFromPlaylist(pl.id, button.closest('[data-key]').dataset.key)),
-    'add-media': () => openBrowseAddItemsModal(),
-    'remove-missing': (button) => removeMissingItems(button),
-};
-
-async function removeMissingItems(button) {
-    const missing = missingItems(state.currentPlaylist);
-    const sure = await confirmDialog({
-        title: `Remove ${plural(missing.length, 'item')}?`,
-        text: 'They are no longer in the library, so they cannot play.',
-        confirmLabel: 'Remove',
-        danger: true,
-    });
-    if (!sure) return;
-    await withBusy(button, 'Removing...', () => editPlaylist(async (pl) => {
-        let updated = null;
-        for (const item of missing) updated = await api.removeItemFromPlaylist(pl.id, item.id);
-        showToast(`Removed ${plural(missing.length, 'item')}`);
-        return updated;
-    }));
-}
-
-// --- Create / Edit Playlist Dialog ---
-function openPlaylistForm(pl = null) {
-    state.editingPlaylistId = pl ? pl.id : null;
-    setText(elements.playlistFormModalTitle, pl ? 'Edit Playlist' : 'New Playlist');
-    elements.playlistNameInput.value = pl ? pl.name : '';
-    elements.playlistDescInput.value = pl ? pl.description || '' : '';
-    openModal(elements.playlistFormModal, { focus: elements.playlistNameInput });
-}
-
-function savePlaylistForm() {
-    const name = elements.playlistNameInput.value.trim();
-    const description = elements.playlistDescInput.value.trim();
-    if (!name) {
-        showToast('Enter a playlist title', 'warning');
-        elements.playlistNameInput.focus();
-        return undefined;
-    }
-    return withBusy(elements.savePlaylistFormBtn, 'Saving...', async () => {
-        const id = state.editingPlaylistId;
-        const saved = id ? await api.updatePlaylist(id, { name, description }) : await api.createPlaylist({ name, description });
-        closeModal(elements.playlistFormModal);
-        showToast(id ? 'Playlist updated' : `Created "${name}"`);
-        if (id) {
-            applyPlaylist(saved);
-        } else {
-            state.playlists.unshift(saved);
-            openPlaylistDetail(saved.id);
-            loadPlaylists({ quiet: true });
-        }
-    });
-}
-
-// --- Browse & Add Items to Playlist Dialog ---
-function openBrowseAddItemsModal() {
-    const pl = state.currentPlaylist;
-    if (!pl) return;
-    state.picker = { playlistId: pl.id, query: '', items: new Map(), offset: 0, total: 0, series: null };
-    setText(elements.browseAddItemsModalTitle, `Add Media to "${pl.name}"`);
-    elements.playlistSearchInput.value = '';
-    // Focusing the search box on a phone would cover the list with the keyboard.
-    const hasKeyboard = !window.matchMedia('(pointer: coarse)').matches;
-    openModal(elements.browseAddItemsModal, {
-        focus: hasKeyboard ? elements.playlistSearchInput : undefined,
-        onClose: () => {
-            clearTimeout(pickerSearchTimer);
-            latest.picker.cancel();
-        },
-    });
-    loadPlaylistPickerResults('');
-}
-
-async function loadPlaylistPickerResults(query = state.picker.query, { append = false } = {}) {
-    const { picker } = state;
-    const req = latest.picker.start();
-    picker.series = null;
-    picker.query = query;
-    if (!append) {
-        picker.offset = 0;
-        picker.items = new Map();
-        setHtml(elements.playlistPickerContainer, loadingBox('Searching the library...', true));
-    }
-    try {
-        const { items, total } = await api.fetchMedia({ query, offset: picker.offset, signal: req.signal });
-        if (!req.isCurrent()) return;
-        items.forEach((item) => picker.items.set(String(item.id), item));
-        picker.offset += items.length;
-        picker.total = items.length ? total : picker.offset;
-        renderPicker();
-    } catch (err) {
-        if (!req.isCurrent()) return;
-        if (append) {
-            reportError(err);
-            renderPicker();
-            return;
-        }
-        setHtml(elements.playlistPickerContainer, messageBox({
-            title: 'The search did not work', text: err.message, actions: [['retry', 'Try again']], compact: true, alert: true,
-        }));
-    } finally {
-        req.done();
-    }
-}
-
-function renderPicker() {
-    const { picker } = state;
-    if (picker.series) {
-        renderPickerSeries();
-        return;
-    }
-    if (!picker.items.size) {
-        setHtml(elements.playlistPickerContainer, messageBox({
-            title: picker.query ? `Nothing found for "${picker.query}"` : 'The library is empty', text: picker.query ? 'Check the spelling.' : '', compact: true,
-        }));
-        return;
-    }
-    const rows = [...picker.items.values()].map((item) => {
-        const isSeries = item.type === 'Series';
-        const meta = [isSeries ? 'Series' : item.type, item.year, formatRuntime(item.runtime_minutes)].filter(Boolean).join(' · ');
-        return html`
-            <div class="row-card" data-key="${item.id}">
-                ${thumb(item)}
-                <div class="row-main"><div class="row-name">${item.name}</div><div class="row-sub">${meta}</div></div>
-                <div class="row-actions">${isSeries
-                    ? html`<button class="btn btn-secondary" data-action="open-series" aria-label="Show episodes of ${item.name}">Episodes</button>`
-                    : pickerAddButton(item)}</div>
-            </div>`;
-    });
-    setHtml(elements.playlistPickerContainer, html`
-        ${rows}
-        ${picker.offset < picker.total ? html`<button class="btn btn-secondary w-full" data-action="more">Load more (${picker.offset} of ${picker.total})</button>` : ''}`);
-}
-
-function inPickerPlaylist(id) {
-    const pl = state.currentPlaylist;
-    return Boolean(pl) && pl.id === state.picker.playlistId && pl.items.some((item) => item.jellyfin_item_id === String(id));
-}
-
-function pickerAddButton(item) {
-    return inPickerPlaylist(item.id)
-        ? html`<button class="btn btn-done" data-action="add" aria-label="${item.name} is in the playlist. Add it again.">Added</button>`
-        : html`<button class="btn btn-primary" data-action="add" aria-label="Add ${item.name}">+ Add</button>`;
-}
-
-async function openPickerSeries(item) {
-    const { picker } = state;
-    const req = latest.picker.start();
-    picker.series = { item, seasons: [], seasonId: null, episodes: null, error: '' };
-    renderPickerSeries();
-    elements.playlistPickerContainer.scrollTop = 0;
-    try {
-        const seasons = await api.getSeasons(item.id, req.signal) || [];
-        if (!req.isCurrent()) return;
-        picker.series.seasons = seasons;
-        if (seasons.length) {
-            loadPickerSeason(seasons[0].id);
-            return;
-        }
-        picker.series.episodes = [];
-    } catch (err) {
-        if (!req.isCurrent()) return;
-        picker.series.error = err.message;
-    } finally {
-        req.done();
-    }
-    renderPickerSeries();
-}
-
-async function loadPickerSeason(seasonId) {
-    const { series } = state.picker;
-    const req = latest.picker.start();
-    Object.assign(series, { seasonId: String(seasonId), episodes: null, error: '' });
-    renderPickerSeries();
-    try {
-        const episodes = await api.getEpisodes(series.item.id, seasonId, req.signal) || [];
-        if (!req.isCurrent()) return;
-        series.episodes = episodes;
-    } catch (err) {
-        if (!req.isCurrent()) return;
-        series.error = err.message;
-    } finally {
-        req.done();
-    }
-    renderPickerSeries();
-}
-
-function renderPickerSeries() {
-    const { series } = state.picker;
-    const { episodes } = series;
-    let body;
-    if (series.error) {
-        body = messageBox({ title: 'The episodes did not load', text: series.error, actions: [['retry-series', 'Try again']], compact: true, alert: true });
-    } else if (!episodes) {
-        body = loadingBox('Loading episodes...', true);
-    } else if (!episodes.length) {
-        body = messageBox({ title: 'No episodes found', compact: true });
-    } else {
-        body = html`
-            <button class="btn btn-primary w-full" data-action="add-season">Add whole season (${plural(episodes.length, 'episode')})</button>
-            ${episodes.map((ep) => episodeRow(ep, pickerAddButton(episodeItem(series.item, ep))))}`;
-    }
-    setHtml(elements.playlistPickerContainer, html`
-        <button class="btn btn-secondary" data-action="back">← Back to results</button>
-        <div class="space-y-1.5 py-1" data-key="picker-series">
-            <h4 class="text-sm font-semibold text-white">${series.item.name}</h4>
-            <p class="text-xs text-slate-400">Pick episodes to add. A whole series cannot be added as one item.</p>
-            <div class="flex flex-wrap gap-1.5">${series.seasons.map((season) => html`
-                <button class="btn ${String(season.id) === series.seasonId ? 'btn-primary' : 'btn-secondary'}" data-action="season" data-id="${season.id}"
-                    aria-pressed="${String(String(season.id) === series.seasonId)}">${season.name || `Season ${season.season_number ?? 1}`}</button>`)}</div>
-        </div>
-        ${body}`);
-}
-
-const pickerActions = {
-    more: (button) => withBusy(button, 'Loading...', () => loadPlaylistPickerResults(state.picker.query, { append: true })),
-    retry: () => loadPlaylistPickerResults(),
-    back: () => {
-        latest.picker.cancel();
-        state.picker.series = null;
-        if (state.picker.items.size) renderPicker();
-        else loadPlaylistPickerResults();
-    },
-    'open-series': (button) => openPickerSeries(state.picker.items.get(button.closest('[data-key]').dataset.key)),
-    season: (button) => loadPickerSeason(button.dataset.id),
-    'retry-series': () => {
-        const { series } = state.picker;
-        return series.seasonId ? loadPickerSeason(series.seasonId) : openPickerSeries(series.item);
-    },
-    add: (button) => {
-        const { key } = button.closest('[data-key]').dataset;
-        const { series, items } = state.picker;
-        const item = series ? episodeItem(series.item, series.episodes.find((ep) => String(ep.id) === key)) : items.get(key);
-        return withBusy(button, 'Adding...', () => addToPickerPlaylist([item]));
-    },
-    'add-season': (button) => {
-        const { series } = state.picker;
-        const all = series.episodes.map((ep) => episodeItem(series.item, ep));
-        const fresh = all.filter((item) => !inPickerPlaylist(item.id));
-        if (!fresh.length) {
-            showToast('Every episode of this season is already in the playlist', 'info');
-            return undefined;
-        }
-        return withBusy(button, 'Adding...', (setLabel) => addToPickerPlaylist(fresh, all.length - fresh.length, setLabel));
-    },
-};
-
-/** Add items in order. On failure, say how far it got. */
-async function addToPickerPlaylist(items, alreadyThere = 0, onProgress = null) {
-    const { picker } = state;
-    let added = 0;
-    try {
-        for (const item of items) {
-            onProgress?.(`Adding ${added + 1} of ${items.length}...`);
-            const updated = await api.addItemToPlaylist(picker.playlistId, playlistItemPayload(item));
-            state.playlistAvailability.set(updated.items.at(-1)?.id, true); // picked from the library just now
-            applyPlaylist(updated);
-            added += 1;
-            markPickerRowsAdded();
-        }
-        // A single item needs no message: its button now says "Added".
-        if (onProgress) showToast(`Added ${plural(added, 'episode')}.${alreadyThere ? ` ${alreadyThere} already in the playlist.` : ''}`);
-    } catch (err) {
-        reportError(items.length === 1 ? err : new Error(`Added ${added} of ${items.length} episodes, then stopped: ${err.message}`));
-    }
-}
-
-/** Flip the buttons in place: rebuilding the list would lose the scroll position and focus. */
-function markPickerRowsAdded() {
-    elements.playlistPickerContainer.querySelectorAll('[data-action="add"].btn-primary').forEach((button) => {
-        if (!inPickerPlaylist(button.closest('[data-key]').dataset.key)) return;
-        button.className = 'btn btn-done';
-        button.textContent = 'Added';
-        button.setAttribute('aria-label', 'Added. Press to add it again.');
-    });
-    elements.playlistPickerContainer.renderedMarkup = null;
-}
-
-// --- Add To Playlist Dialog (from library cards) ---
 function mediaSummary(item, typeLabel) {
     return html`${thumb(item)}
         <div class="min-w-0">
             <h4 class="text-sm font-semibold text-white break-words">${item.name}</h4>
             <p class="text-xs text-slate-400">${[typeLabel || item.type || 'Media', formatRuntime(item.runtime_minutes)].filter(Boolean).join(' · ')}</p>
         </div>`;
-}
-
-async function openAddToPlaylistModal(item) {
-    state.targetForPlaylist = item;
-    setHtml(elements.addToPlaylistMediaCard, mediaSummary(item));
-    elements.newPlaylistInlineName.value = '';
-    const select = elements.targetPlaylistSelect;
-    const fill = (options, disabled) => {
-        select.replaceChildren(...options.map(([label, value]) => new Option(label, value)));
-        select.disabled = disabled;
-    };
-    fill([['Loading playlists...', '']], true);
-    openModal(elements.addToPlaylistModal, { onClose: () => latest.playlistOptions.cancel() });
-
-    const req = latest.playlistOptions.start();
-    try {
-        const playlists = await api.getPlaylists(req.signal) || [];
-        if (!req.isCurrent()) return;
-        if (playlists.length) fill(playlists.map((p) => [`${p.name} (${plural(p.items_count, 'item')})`, p.id]), false);
-        else fill([['No playlists yet. Name a new one below.', '']], true);
-    } catch (err) {
-        if (!req.isCurrent()) return;
-        fill([['The playlists did not load', '']], true);
-        reportError(err);
-    } finally {
-        req.done();
-    }
-}
-
-function confirmAddToPlaylist() {
-    const item = state.targetForPlaylist;
-    const newName = elements.newPlaylistInlineName.value.trim();
-    const select = elements.targetPlaylistSelect;
-    if (!newName && !select.value) {
-        showToast('Choose a playlist, or name a new one', 'warning');
-        return undefined;
-    }
-    return withBusy(elements.confirmAddToPlaylistBtn, 'Adding...', async () => {
-        if (newName) {
-            const created = await api.createPlaylist({ name: newName });
-            // If adding the item fails below, a retry must use this playlist, not create another.
-            selectValue(select, created.id, created.name);
-            select.disabled = false;
-            elements.newPlaylistInlineName.value = '';
-        }
-        await api.addItemToPlaylist(select.value, playlistItemPayload(item));
-        if (state.targetForPlaylist === item) closeModal(elements.addToPlaylistModal);
-        showToast(`Added "${item.name}"`);
-        loadPlaylists({ quiet: true });
-    });
 }
 
 // --- Schedule Dialog ---
@@ -2113,16 +1273,7 @@ function handleInstantPlay() {
     const { scheduleSession } = state;
     const options = { auto_turn_off: form.autoTurnOff, ...trackPrefsPayload(form.tracks) };
     return startRun(target.name, elements.instantPlayBtn, async () => {
-        const result = target.target_type === 'playlist'
-            ? await api.playPlaylistNow(target.id, options)
-            : await api.playNow({
-                item_ids: [target.id],
-                name: target.name,
-                target_type: 'media',
-                item_type: target.type || 'Movie',
-                image_tag: target.image_tag || null,
-                ...options,
-            });
+        const result = await api.playPlaylistNow(target.id, options);
         if (state.scheduleSession === scheduleSession) closeModal(elements.scheduleModal);
         return result;
     });
@@ -2219,8 +1370,8 @@ function renderTimelineState(error) {
     } else if (!state.jobs.length) {
         content = messageBox({
             title: 'Nothing scheduled',
-            text: 'Choose a movie, episode or playlist, then pick when it should play.',
-            actions: [['browse', 'Browse Library']],
+            text: 'Choose a playlist, then pick when it should play.',
+            actions: [['browse', 'Choose a playlist']],
         });
     }
     setHtml(elements.timelineState, content);
@@ -2790,6 +1941,7 @@ function applySettings(settings) {
     state.settingsLoaded = true;
     if (settings.jellyfin_users?.length) state.jellyfinUsers = settings.jellyfin_users;
     if (before.media_provider !== settings.media_provider) failedImages.clear();
+    renderPlaylists();
 
     // Fields being edited keep what the user typed.
     for (const [id, key] of Object.entries(SETTINGS_FIELDS)) {
@@ -2839,7 +1991,7 @@ function renderSetupBanner() {
     const mediaReady = plex ? s.plex_url && s.plex_token : s.jellyfin_url && s.jellyfin_api_key;
     let text = '';
     if (!tvReady) text = `Enter the IP address of your ${samsung ? 'Samsung ' : ''}TV so it can be woken automatically.`;
-    else if (!mediaReady) text = plex ? 'Enter your Plex server address and token to load your library.' : 'Enter your Jellyfin address and API key to load your library.';
+    else if (!mediaReady) text = plex ? 'Enter your Plex server address and token to load your playlists.' : 'Enter your Jellyfin address and API key to load your playlists.';
     state.setupTab = tvReady ? 'media-tab' : 'tv-tab';
     setText(elements.bannerMsg, text);
     show(elements.setupBanner, Boolean(text));
@@ -2970,8 +2122,12 @@ async function handleSaveProvider(button, updates, fieldIds, message) {
     const before = state.settings.media_provider;
     if (!(await saveSettings(button, updates, fieldIds, message))) return;
     if (!state.dirtyFields.size) closeModal(elements.settingsModal);
-    if (before !== state.settings.media_provider) setSearch('');
-    loadLibraryMedia();
+    if (before !== state.settings.media_provider) {
+        state.playlists = []; // the other server's playlists
+        state.playlistsState.loaded = false;
+        renderPlaylists();
+    }
+    loadPlaylists();
 }
 
 function handleSaveJfSettings() {
@@ -3089,7 +2245,7 @@ function switchView(viewName) {
         if (active) tab.setAttribute('aria-current', 'page');
         else tab.removeAttribute('aria-current');
     });
-    for (const [name, view] of [['browser', elements.browserView], ['playlists', elements.playlistsView], ['timeline', elements.timelineView]]) {
+    for (const [name, view] of [['playlists', elements.playlistsView], ['timeline', elements.timelineView]]) {
         view.classList.toggle('active', name === viewName);
         show(view, name === viewName);
     }
@@ -3170,7 +2326,7 @@ function noteConnection(ok) {
     queueSchedulePoll(200);
     queueTvPoll(200);
     if (!state.settingsLoaded) loadSettings();
-    if (state.library.failedOffline) loadLibraryMedia();
+    if (state.playlistsState.failedOffline) loadPlaylists();
 }
 
 // --- Event Listeners Setup ---
@@ -3191,58 +2347,12 @@ function setupEventListeners() {
     on(e.tvMoveUseBtn, 'click', useSuggestedAddress);
     on(e.tvMoveDismissBtn, 'click', dismissTvMove);
 
-    // Library
-    on(e.searchInput, 'input', () => {
-        const text = e.searchInput.value.trim();
-        show(e.clearSearchBtn, Boolean(e.searchInput.value));
-        clearTimeout(searchTimer);
-        searchTimer = setTimeout(() => setSearch(text), 200);
-    });
-    on(e.searchInput, 'keydown', (event) => { if (event.key === 'Escape') setSearch(''); });
-    on(e.clearSearchBtn, 'click', () => {
-        setSearch('');
-        e.searchInput.focus();
-    });
-    elementLists.filterChips.forEach((chip) => on(chip, 'click', () => {
-        elementLists.filterChips.forEach((other) => {
-            other.classList.toggle('active', other === chip);
-            other.setAttribute('aria-pressed', String(other === chip));
-        });
-        state.library.type = chip.dataset.type;
-        state.library.category = chip.dataset.category || '';
-        loadLibraryMedia();
-    }));
-    on(e.refreshMediaBtn, 'click', () => {
-        failedImages.clear();
-        loadLibraryMedia();
-    });
-    on(e.loadMoreBtn, 'click', () => withBusy(e.loadMoreBtn, 'Loading...', () => loadLibraryMedia({ append: true })));
-    on(e.backToLibraryBtn, 'click', backToLibrary);
-    delegate(e.mediaContainer, libraryActions);
-    delegate(e.seasonsSlider, seriesActions);
-    delegate(e.episodesList, seriesActions);
-
     // Playlists
-    on(e.openCreatePlaylistBtn, 'click', () => openPlaylistForm());
-    on(e.createFirstPlaylistBtn, 'click', () => openPlaylistForm());
-    on(e.backToPlaylistsBtn, 'click', () => loadPlaylists());
-    on(e.openAddItemsToPlaylistBtn, 'click', openBrowseAddItemsModal);
-    on(e.editPlaylistInfoBtn, 'click', () => { if (state.currentPlaylist) openPlaylistForm(state.currentPlaylist); });
-    on(e.deletePlaylistBtn, 'click', () => { if (state.currentPlaylist) deletePlaylist(state.currentPlaylist, e.deletePlaylistBtn); });
-    on(e.playPlaylistNowBtn, 'click', () => { if (state.currentPlaylist) playPlaylist(state.currentPlaylist, e.playPlaylistNowBtn); });
-    on(e.schedulePlaylistBtn, 'click', () => { if (state.currentPlaylist) schedulePlaylist(state.currentPlaylist); });
-    delegate(e.playlistsGrid, playlistGridActions);
-    delegate(e.playlistItemsList, playlistDetailActions);
-    delegate(e.playlistCheckNote, playlistDetailActions);
-    delegate(e.playlistPickerContainer, pickerActions);
-    on(e.playlistSearchInput, 'input', () => {
-        clearTimeout(pickerSearchTimer);
-        pickerSearchTimer = setTimeout(() => loadPlaylistPickerResults(e.playlistSearchInput.value.trim()), 200);
+    on(e.refreshPlaylistsBtn, 'click', () => {
+        failedImages.clear();
+        return withBusy(e.refreshPlaylistsBtn, 'Refreshing...', loadPlaylists);
     });
-    on(e.savePlaylistFormBtn, 'click', savePlaylistForm);
-    on(e.playlistNameInput, 'keydown', (event) => { if (event.key === 'Enter') savePlaylistForm(); });
-    on(e.confirmAddToPlaylistBtn, 'click', confirmAddToPlaylist);
-    on(e.newPlaylistInlineName, 'keydown', (event) => { if (event.key === 'Enter') confirmAddToPlaylist(); });
+    delegate(e.playlistsGrid, playlistActions);
 
     // Schedule dialog
     e.recurrenceToggleGroup.querySelectorAll('.toggle-btn').forEach((btn) => on(btn, 'click', () => {
@@ -3263,7 +2373,7 @@ function setupEventListeners() {
 
     // Schedule view
     on(e.refreshTimelineBtn, 'click', () => withBusy(e.refreshTimelineBtn, 'Refreshing...', () => Promise.all([loadTimeline(), loadHistory(), loadTvStatus()])));
-    delegate(e.timelineState, { retry: () => loadTimeline(), browse: () => switchView('browser') });
+    delegate(e.timelineState, { retry: () => loadTimeline(), browse: () => switchView('playlists') });
     const onJob = Object.fromEntries(Object.keys(jobActions).map((action) => [action, (button) => {
         const job = jobById(button.closest('[data-key]').dataset.key);
         if (job) jobActions[action](job);
@@ -3338,12 +2448,10 @@ function setupEventListeners() {
 
     // Closing dialogs: close buttons, backdrop, Escape
     for (const [button, modal] of [
-        [e.closeScheduleModal, e.scheduleModal], [e.closeBrowseAddItemsModal, e.browseAddItemsModal], [e.closeBrowseAddItemsBtn, e.browseAddItemsModal],
-        [e.closeAddToPlaylistModal, e.addToPlaylistModal], [e.cancelAddToPlaylistBtn, e.addToPlaylistModal],
-        [e.closePlaylistFormModal, e.playlistFormModal], [e.cancelPlaylistFormBtn, e.playlistFormModal],
+        [e.closeScheduleModal, e.scheduleModal],
         [e.closeSettingsModal, e.settingsModal], [e.confirmCancelBtn, e.confirmModal],
     ]) on(button, 'click', () => requestCloseModal(modal));
-    for (const modal of [e.scheduleModal, e.browseAddItemsModal, e.addToPlaylistModal, e.playlistFormModal, e.settingsModal, e.confirmModal]) {
+    for (const modal of [e.scheduleModal, e.settingsModal, e.confirmModal]) {
         // Selecting text and releasing outside the dialog is not a click on the backdrop.
         let pressedBackdrop = false;
         on(modal, 'pointerdown', (event) => { pressedBackdrop = event.target === modal; });
@@ -3360,8 +2468,8 @@ function setupEventListeners() {
 async function initApp() {
     setupEventListeners();
     setText(elements.browserTzHint, `This device: ${BROWSER_TZ}`);
-    loadLibraryMedia();
-    loadPlaylists({ quiet: true });
+    renderPlaylists();
+    loadPlaylists();
     loadHealth();
     await loadSettings(); // times are shown in the scheduler's timezone, so it comes before the schedule
     handleVisibility();

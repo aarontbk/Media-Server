@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import config, database, main
 from app import scheduler as sched
 from app.config import get_active_settings, save_active_settings
-from app.models import Playlist, PlaylistItem, ScheduledJob
+from app.models import ScheduledJob
 from test_core_support import world  # noqa: F401
 
 # The tables as version 1.2 left them on the server
@@ -92,14 +92,7 @@ async def test_migration_keeps_every_row_and_works_afterwards(old_db):
         session.add(ScheduledJob(
             name="New", jellyfin_item_id="1", item_type="Movie", scheduled_time=job.scheduled_time, status="pending",
         ))
-        playlist = (await session.execute(select(Playlist))).scalar_one()
-        session.add(PlaylistItem(playlist_id=playlist.id, jellyfin_item_id="58", name="Episode 2", order=1))
         await session.commit()
-        await session.refresh(playlist, ["items"])
-        await session.delete(playlist)
-        await session.commit()
-        left = (await session.execute(select(PlaylistItem.id).order_by(PlaylistItem.id))).scalars().all()
-        assert left == ["x1", "x2"]  # Orphans from before are left alone, and do no harm
     await engine.dispose()
 
 

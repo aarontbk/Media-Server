@@ -77,23 +77,15 @@ class BaseMediaProvider(ABC):
         """Test connectivity. Returns dict with 'connected' bool and optional 'error'."""
 
     @abstractmethod
-    async def search_media(
-        self,
-        query: str | None = None,
-        media_type: str = "Movie,Series",
-        category: str | None = None,
-        genres: str | None = None,
-        limit: int = 5000,
-    ) -> list[dict]:
-        """All matching items, sorted by name. Raises ProviderError on failure."""
+    async def list_playlists(self) -> list[dict]:
+        """
+        Video playlists on the server, sorted by name, as
+        {"id", "name", "items_count", "runtime_seconds", "image_tag"}. Raises ProviderError.
+        """
 
     @abstractmethod
-    async def get_seasons(self, series_id: str) -> list[dict]:
-        """Get seasons for a TV series. Raises ProviderError on failure."""
-
-    @abstractmethod
-    async def get_episodes(self, series_id: str, season_id: str) -> list[dict]:
-        """Get episodes for a season. Raises ProviderError on failure."""
+    async def get_playlist_items(self, playlist_id: str) -> list[str]:
+        """Item ids of a playlist in order. Raises NotFoundError if it does not exist."""
 
     @abstractmethod
     async def get_sessions(self) -> list[dict]:

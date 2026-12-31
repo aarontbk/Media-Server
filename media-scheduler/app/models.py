@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import String, DateTime, Text, Integer, Boolean, ForeignKey, text
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import String, DateTime, Text, Integer, Boolean, text
+from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 
 # Columns added after the first release need a server_default when NOT NULL, because
@@ -81,34 +81,6 @@ class JobRun(Base):
     started_ts: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     finished_ts: Mapped[int | None] = mapped_column(Integer, nullable=True)
     resume_state: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON, lets a restarted app resume the run
-
-class Playlist(Base):
-    __tablename__ = "playlists"
-    
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
-    
-    items: Mapped[list["PlaylistItem"]] = relationship(
-        "PlaylistItem", back_populates="playlist", cascade="all, delete-orphan", order_by="PlaylistItem.order"
-    )
-
-class PlaylistItem(Base):
-    __tablename__ = "playlist_items"
-    
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
-    playlist_id: Mapped[str] = mapped_column(String(36), ForeignKey("playlists.id", ondelete="CASCADE"), nullable=False)
-    jellyfin_item_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    media_provider: Mapped[str | None] = mapped_column(String(16), nullable=True)  # Library the item ID belongs to
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-    item_type: Mapped[str] = mapped_column(String(32), default="Movie")  # Movie, Episode
-    image_tag: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    runtime_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    order: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now)
-    
-    playlist: Mapped["Playlist"] = relationship("Playlist", back_populates="items")
 
 class SystemSetting(Base):
     __tablename__ = "system_settings"

@@ -1,0 +1,15 @@
+{
+  "category": "General",
+  "changelog": "First version",
+  "description": "Play Jellyfin playlists on the TV at a set time, using the Media Scheduler running on the network.",
+  "guid": "5b0f6c0e-6f0f-4c55-9a53-2f1c7a1f5d10",
+  "name": "Media Scheduler",
+  "overview": "Schedule Jellyfin playlists on the TV",
+  "owner": "local",
+  "targetAbi": "12.4.0.0",
+  "timestamp": "2026-12-31T00:00:00.0000000Z",
+  "version": "1.0.0.0",
+  "status": "Active",
+  "autoUpdate": false,
+  "assemblies": []
+}

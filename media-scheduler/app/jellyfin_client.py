@@ -20,23 +20,14 @@ from app.media_provider import (
 logger = logging.getLogger(__name__)
 
 _TICKS_PER_SECOND = 10_000_000
-_PAGE_SIZE = 500
 _ID_BATCH = 50  # Keeps the ids of a long playlist within the server's URL length limit
 
 _ITEM_ID = re.compile(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 _IMAGE_TAG = re.compile(r"[0-9a-zA-Z]+")
 
-_LIST_FIELDS = "Overview,RunTimeTicks,ProductionYear,PrimaryImageAspectRatio,Status,AirDays,Genres"
-_EPISODE_FIELDS = "Overview,RunTimeTicks,IndexNumber,ParentIndexNumber"
-
 
 def _seconds(ticks) -> int | None:
     return int(ticks) // _TICKS_PER_SECOND if isinstance(ticks, (int, float)) else None
-
-
-def _minutes(ticks) -> int | None:
-    seconds = _seconds(ticks)
-    return seconds // 60 if seconds else None
 
 
 def _normal_id(item_id: str) -> str:
@@ -140,123 +131,28 @@ class JellyfinClient(HTTPMediaProvider):
     # -------------------------------------------------------------------------
     # Library
     # -------------------------------------------------------------------------
-    async def _get_all(self, params: dict, limit: int) -> list[dict]:
-        """Fetch every page of an /Items query, up to limit items."""
-        items: list[dict] = []
-        while len(items) < limit:
-            size = min(_PAGE_SIZE, limit - len(items))
-            data = await self._get_items("/Items", {
-                "recursive": "true",
-                "fields": _LIST_FIELDS,
-                "sortBy": "SortName",
-                "sortOrder": "Ascending",
-                **params,
-                "startIndex": len(items),
-                "limit": size,
-            }, timeout=20)
-            items += data["Items"]
-            total = data.get("TotalRecordCount") or 0
-            if not data["Items"] or (len(items) >= total if total else len(data["Items"]) != size):
-                break
-        return items
-
-    async def _get_anime_library_ids(self) -> list[str]:
-        libraries = (await self._get_items("/Library/MediaFolders"))["Items"]
-        return [lib["Id"] for lib in libraries if "anime" in (lib.get("Name") or "").lower()]
-
-    async def search_media(
-        self,
-        query: str | None = None,
-        media_type: str = "Movie,Series",
-        category: str | None = None,
-        genres: str | None = None,
-        limit: int = 5000,
-    ) -> list[dict]:
-        """
-        Search or browse Jellyfin library for movies, series, or anime.
-        Supports category='anime' by searching libraries named 'Anime' and filtering by genre.
-        """
-        params = {**await self._user_params(), "includeItemTypes": media_type}
-        if query and query.strip():
-            params["searchTerm"] = query.strip()
-        if genres:
-            params["genres"] = genres
-
-        anime = (category or "").strip().lower() == "anime"
-        if anime:
-            searches = [{**params, "parentId": i} for i in await self._get_anime_library_ids()]
-            searches.append({**params, "genres": "Anime"})
-        else:
-            searches = [params]
-
-        results: dict[str, dict] = {}
-        for search in searches:
-            for item in await self._get_all(search, limit):
-                item_genres = list(item.get("Genres") or [])
-                if anime and "Anime" not in item_genres:
-                    item_genres.insert(0, "Anime")
-                results.setdefault(item["Id"], {
-                    "id": item["Id"],
-                    "name": item.get("Name") or "Unknown",
-                    "type": item.get("Type") or "Series",
-                    "year": item.get("ProductionYear"),
-                    "overview": (item.get("Overview") or "")[:250],
-                    "runtime_minutes": _minutes(item.get("RunTimeTicks")),
-                    "image_tag": _primary_image(item),
-                    "genres": item_genres,
-                })
-        return sorted(results.values(), key=lambda item: item["name"].casefold())[:limit]
-
-    async def _get_children(self, path: str, params: dict, fallback: dict) -> list[dict]:
-        """List seasons or episodes, falling back to a plain item query if that finds nothing."""
-        user = await self._user_params()
-        try:
-            items = (await self._get_items(path, {**user, **params}))["Items"]
-            if items:
-                return items
-        except ProviderError as e:
-            logger.debug(f"Jellyfin: {path} failed, trying the item query: {e}")
-        return (await self._get_items("/Items", {
-            **user, **fallback, "sortBy": "IndexNumber", "sortOrder": "Ascending",
-        }))["Items"]
-
-    async def get_seasons(self, series_id: str) -> list[dict]:
-        """Get seasons for a TV series, with fallback to items query."""
-        items = await self._get_children(
-            f"/Shows/{_check_id(series_id)}/Seasons", {}, {"parentId": series_id, "includeItemTypes": "Season"}
-        )
-        seasons = [
+    async def list_playlists(self) -> list[dict]:
+        data = await self._get_items("/Items", {
+            **await self._user_params(),
+            "recursive": "true",
+            "includeItemTypes": "Playlist",
+            "fields": "ChildCount",
+            "sortBy": "SortName",
+        })
+        return [
             {
-                "id": item["Id"],
-                "name": item.get("Name") or f"Season {item.get('IndexNumber', '?')}",
-                "season_number": item.get("IndexNumber"),
-                "image_tag": _primary_image(item),
+                "id": p["Id"],
+                "name": p.get("Name") or "Unnamed playlist",
+                "items_count": p.get("ChildCount") or 0,
+                "runtime_seconds": _seconds(p.get("RunTimeTicks")),
+                "image_tag": _primary_image(p),
             }
-            for item in items
+            for p in data["Items"] if p.get("MediaType") != "Audio"
         ]
-        return sorted(seasons, key=lambda s: s["season_number"] or 0)
 
-    async def get_episodes(self, series_id: str, season_id: str) -> list[dict]:
-        """Get episodes for a specific season, with fallback to items query."""
-        _check_id(season_id)
-        items = await self._get_children(
-            f"/Shows/{_check_id(series_id)}/Episodes",
-            {"seasonId": season_id, "fields": _EPISODE_FIELDS},
-            {"parentId": season_id, "includeItemTypes": "Episode", "fields": _EPISODE_FIELDS},
-        )
-        episodes = [
-            {
-                "id": item["Id"],
-                "name": item.get("Name") or f"Episode {item.get('IndexNumber', '?')}",
-                "season_number": item.get("ParentIndexNumber"),
-                "episode_number": item.get("IndexNumber"),
-                "overview": (item.get("Overview") or "")[:250],
-                "runtime_minutes": _minutes(item.get("RunTimeTicks")),
-                "image_tag": _primary_image(item),
-            }
-            for item in items
-        ]
-        return sorted(episodes, key=lambda e: e["episode_number"] or 0)
+    async def get_playlist_items(self, playlist_id: str) -> list[str]:
+        data = await self._get_items(f"/Playlists/{_check_id(playlist_id)}/Items", await self._user_params(), timeout=20)
+        return [item["Id"] for item in data["Items"] if item.get("MediaType") in (None, "Video")]
 
     async def _lookup_items(self, item_ids: list[str], fields: str = "") -> dict[str, dict]:
         """Items that exist and have a file, keyed by the id as it was asked for."""

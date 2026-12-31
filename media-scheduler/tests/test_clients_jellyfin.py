@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from app.jellyfin_client import JellyfinClient
-from app.media_provider import PlaybackError, ProviderError, language_matches, matches_by_name, private_ipv4
+from app.media_provider import NotFoundError, PlaybackError, ProviderError, language_matches, matches_by_name, private_ipv4
 from app.provider_factory import get_media_provider
 
 TICKS = 10_000_000
@@ -32,8 +32,7 @@ class FakeJellyfin:
     def __init__(self):
         self.items = {i: {"Id": i, "Name": f"Item {i[0]}", "Type": "Movie", "RunTimeTicks": 5400 * TICKS}
                       for i in (A, B, C)}
-        self.listing = []
-        self.folders = []
+        self.playlists = []
         self.sessions = []
         self.play_status = 204
         self.down = None
@@ -55,23 +54,15 @@ class FakeJellyfin:
                 {"Id": "u1", "Name": "Kid"}, {"Id": "u2", "Name": "Admin", "Policy": {"IsAdministrator": True}}])
         if path == "/System/Info":
             return httpx.Response(200, json={"ServerName": "Home", "Version": "12.4.0", "Id": "srv"})
-        if path == "/Library/MediaFolders":
-            return httpx.Response(200, json={"Items": self.folders})
         if path == "/Items" and "ids" in q:
             return self.page([self.items[i] for i in q["ids"].split(",") if i in self.items])
         if path == "/Items":
-            found = self.listing
-            if "searchTerm" in q:
-                found = [i for i in found if q["searchTerm"].lower() in i["Name"].lower()]
-            if "parentId" in q:
-                found = [i for i in found if i.get("ParentId") == q["parentId"]]
-            if "genres" in q:
-                found = [i for i in found if q["genres"] in i.get("Genres", [])]
-            found = [i for i in found if i["Type"] in q["includeItemTypes"].split(",")]
-            start = int(q.get("startIndex", 0))
-            return self.page(found[start:start + int(q.get("limit", 9999))], len(found))
-        if path.startswith("/Shows/"):
-            return self.page([])
+            assert (q["userId"], q["includeItemTypes"]) == ("user", "Playlist")
+            return self.page(self.playlists)
+        if path == f"/Playlists/{C}/Items":
+            return self.page([{"Id": B, "MediaType": "Video"}, {"Id": MISSING, "MediaType": "Audio"}, {"Id": A, "MediaType": "Video"}])
+        if path.startswith("/Playlists/"):
+            return httpx.Response(404)
         if path == "/Sessions":
             return httpx.Response(200, json=self.sessions)
         if path.startswith("/Sessions/"):
@@ -307,41 +298,11 @@ async def test_runtimes_are_batched(server):
 async def test_failures_are_not_empty_results(server, down):
     server.down = down
     client = make()
-    for call in (client.search_media(), client.search_media(category="anime"), client.get_seasons(A),
-                 client.get_episodes(A, B), client.get_sessions(), client.get_items_runtime([A]), client.list_users()):
+    for call in (client.list_playlists(), client.get_playlist_items(A), client.get_sessions(), client.get_items_runtime([A]), client.list_users()):
         with pytest.raises(ProviderError):
             await call
     assert (await client.test_connection())["connected"] is False
     assert await client.list_tv_candidates() == []
-
-
-async def test_browse_pages_through_everything_sorted(server):
-    server.listing = [{"Id": str(n), "Name": f"film {n:04}", "Type": "Movie"} for n in range(1200)][::-1]
-    results = await make().search_media()
-    assert len(results) == 1200 and results[0]["name"] == "film 0000"
-    assert len(await make().search_media(limit=30)) == 30
-    assert await make().search_media(media_type="Series") == []
-    assert [r["name"] for r in await make().search_media("0042")] == ["film 0042"]
-
-
-async def test_anime(server):
-    server.folders = [{"Id": "lib-anime", "Name": "My Anime"}, {"Id": "lib-tv", "Name": "TV"}]
-    server.listing = [
-        {"Id": "1", "Name": "Zeta", "Type": "Series", "ParentId": "lib-anime"},
-        {"Id": "2", "Name": "Akira", "Type": "Movie", "Genres": ["Anime"]},
-        {"Id": "3", "Name": "Heat", "Type": "Movie"},
-    ]
-    results = await make().search_media(category="anime")
-    assert [(r["name"], r["genres"]) for r in results] == [("Akira", ["Anime"]), ("Zeta", ["Anime"])]
-
-
-async def test_seasons_fall_back_to_the_item_query(server):
-    server.listing = [{"Id": B, "Name": "Season 1", "Type": "Season", "IndexNumber": 1, "ParentId": A}]
-    assert [s["id"] for s in await make().get_seasons(A)] == [B]
-    with pytest.raises(ProviderError):
-        await make().get_seasons("../Users")
-    with pytest.raises(ProviderError):
-        await make().get_episodes(A, "../Users")
 
 
 async def test_connection_test_and_user_choice(server):
@@ -403,3 +364,16 @@ def test_factory_passes_the_active_tvs_address():
            "jellyfin_url": "http://x", "jellyfin_api_key": "k", "jellyfin_user_id": "", "tv_device_name": ""}
     client = get_media_provider(cfg)
     assert client.tv_ip == "10.0.0.2" and client.tv_device_name == ""
+
+
+async def test_playlists(server):
+    server.playlists = [
+        {"Id": C, "Name": "Shabbat", "MediaType": "Video", "ChildCount": 2, "RunTimeTicks": 60 * TICKS, "ImageTags": {"Primary": "t"}},
+        {"Id": B, "Name": "Songs", "MediaType": "Audio", "ChildCount": 9},
+    ]
+    assert await make().list_playlists() == [
+        {"id": C, "name": "Shabbat", "items_count": 2, "runtime_seconds": 60, "image_tag": "t"}]
+    assert await make().get_playlist_items(C) == [B, A]
+    for gone in (MISSING, "../Users"):
+        with pytest.raises(NotFoundError):
+            await make().get_playlist_items(gone)

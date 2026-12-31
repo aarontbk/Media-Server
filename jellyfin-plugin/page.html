@@ -1,0 +1,284 @@
+<div id="MediaSchedulerPage" data-role="page" class="page type-interior pluginConfigurationPage mediaSchedulerPage" data-require="emby-input,emby-button,emby-select,emby-checkbox">
+<style>
+    .mediaSchedulerPage .ms-row { display: flex; flex-wrap: wrap; align-items: center; gap: .75em; padding: .9em 1em; margin-bottom: .5em; border-radius: .3em; background: rgba(128, 128, 128, .15); }
+    .mediaSchedulerPage .ms-main { flex: 1 1 14em; min-width: 0; overflow-wrap: anywhere; }
+    .mediaSchedulerPage .ms-row img { width: 3em; height: 4.5em; object-fit: cover; border-radius: .2em; }
+    .mediaSchedulerPage .ms-row .emby-button, .mediaSchedulerPage .ms-form .emby-button { margin: 0; }
+    .mediaSchedulerPage .ms-sub { opacity: .75; font-size: .92em; margin-top: .2em; }
+    .mediaSchedulerPage .ms-bad { color: #ff8a80; }
+    .mediaSchedulerPage .ms-form { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 1em; padding-top: .75em; }
+    .mediaSchedulerPage .ms-form label { display: block; }
+    .mediaSchedulerPage .ms-form input:not([type=checkbox]), .mediaSchedulerPage .ms-form select, .mediaSchedulerPage details input { display: block; margin-top: .3em; padding: .5em; font: inherit; color: inherit; color-scheme: dark; background: #292929; border: 1px solid #555; border-radius: .2em; }
+    .mediaSchedulerPage .ms-days { display: flex; flex-wrap: wrap; gap: .8em; }
+    .mediaSchedulerPage h2 { margin: 1.6em 0 .6em; }
+    .mediaSchedulerPage details { margin-top: 2em; }
+    .mediaSchedulerPage details input { width: 100%; max-width: 26em; box-sizing: border-box; margin-bottom: 1em; }
+    .mediaSchedulerPage [hidden] { display: none !important; }
+</style>
+<div data-role="content"><div class="content-primary">
+    <h1>Media Scheduler</h1>
+    <p class="ms-tv ms-sub" role="status"></p>
+    <p class="ms-message ms-bad" role="alert" hidden></p>
+    <div class="ms-content" hidden>
+        <h2>Playlists</h2>
+        <div class="ms-playlists"></div>
+        <h2>Schedule</h2>
+        <div class="ms-jobs"></div>
+        <h2>Recent</h2>
+        <div class="ms-history"></div>
+    </div>
+    <details class="ms-connection">
+        <summary>Connection</summary>
+        <form>
+            <p><label>Media Scheduler address
+                <input type="url" name="url" required placeholder="http://192.168.1.10:8081">
+            </label></p>
+            <button is="emby-button" type="submit" class="raised button-submit emby-button"><span>Save</span></button>
+        </form>
+    </details>
+</div></div>
+<script type="text/javascript">
+(function () {
+    'use strict';
+    var PLUGIN_ID = '5b0f6c0e-6f0f-4c55-9a53-2f1c7a1f5d10';
+    var DAYS = [['sun', 'Sun'], ['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'], ['fri', 'Fri'], ['sat', 'Sat']];
+    var pages = document.querySelectorAll('.mediaSchedulerPage');
+    var page = pages[pages.length - 1];
+    var $ = function (selector) { return page.querySelector(selector); };
+    var timer = null;
+    var visible = false;
+    var health = {};
+    var playlists = [];
+    var drawn = {};
+
+    // --- Helpers ---
+    function esc(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; });
+    }
+    function api(method, path, body) {
+        var options = { type: method, url: ApiClient.getUrl('MediaScheduler/Api/' + path) };
+        if (body) { options.data = JSON.stringify(body); options.contentType = 'application/json'; }
+        return ApiClient.fetch(options).then(function (response) {
+            // Depending on the web client's version this is the Response, or its parsed body.
+            if (!response || typeof response.text !== 'function') return response;
+            return response.text().then(function (text) { return text ? JSON.parse(text) : null; });
+        }, function (response) {
+            if (!response || typeof response.text !== 'function') throw new Error('Jellyfin did not answer');
+            return response.text().then(function (text) {
+                var answer = {};
+                try { answer = JSON.parse(text) || {}; } catch (e) { /* not JSON */ }
+                var detail = answer.detail;
+                if (Array.isArray(detail)) detail = detail.map(function (d) { return d.msg; }).join('. ');
+                throw Object.assign(new Error(detail || 'The request failed (error ' + response.status + ')'), { answer: answer });
+            });
+        });
+    }
+    function draw(selector, markup) {
+        if (drawn[selector] === markup) return; // leaves open forms and focus alone
+        drawn[selector] = markup;
+        $(selector).innerHTML = markup;
+    }
+    function fail(error) {
+        $('.ms-message').textContent = error ? error.message : '';
+        $('.ms-message').hidden = !error;
+    }
+    function when(timestamp) {
+        return new Date(timestamp * 1000).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    }
+    function clock(seconds) {
+        var m = Math.floor(seconds / 60);
+        return (m >= 60 ? Math.floor(m / 60) + 'h ' : '') + (m % 60) + 'm';
+    }
+    function button(action, label, style) {
+        return '<button is="emby-button" type="button" class="raised emby-button ' + (style || '') + '" data-action="' + action + '"><span>' + label + '</span></button>';
+    }
+    function row(id, main, actions, image) {
+        return '<div class="ms-row" data-id="' + esc(id) + '">' + (image || '') + '<div class="ms-main">' + main + '</div>' + (actions || '') + '</div>';
+    }
+    function sub(text, bad) { return text ? '<div class="ms-sub' + (bad ? ' ms-bad' : '') + '">' + esc(text) + '</div>' : ''; }
+
+    // --- Drawing ---
+    function drawPlaylists() {
+        if (health.media_provider !== 'jellyfin') {
+            draw('.ms-playlists', '<p>The Media Scheduler is set to Plex, so it cannot play Jellyfin playlists. Switch it to Jellyfin in its own settings.</p>');
+            return;
+        }
+        draw('.ms-playlists', playlists.map(function (p) {
+            var image = p.image_tag ? '<img alt="" src="' + esc(ApiClient.getUrl('Items/' + p.id + '/Images/Primary', { tag: p.image_tag, maxHeight: 200 })) + '">' : '';
+            var info = p.items_count + (p.items_count === 1 ? ' item' : ' items') + (p.total_runtime_minutes ? ' · ' + clock(p.total_runtime_minutes * 60) : '');
+            return row(p.id, '<strong>' + esc(p.name) + '</strong>' + sub(info),
+                p.items_count ? button('form', 'Schedule', 'button-submit') + button('play', 'Play now') : '', image);
+        }).join('') || '<p>No video playlists yet. Create one in Jellyfin and it appears here.</p>');
+    }
+    function repeats(job) {
+        if (job.schedule_type === 'once') return '';
+        if (job.schedule_type === 'daily') return 'Every day at ' + job.time_of_day;
+        var days = (job.days_of_week || '').split(',');
+        return DAYS.filter(function (d) { return days.indexOf(d[0]) >= 0; }).map(function (d) { return d[1]; }).join(', ') + ' at ' + job.time_of_day;
+    }
+    function jobRow(job) {
+        var running = job.status === 'running';
+        var once = job.schedule_type === 'once';
+        var text = '<strong>' + esc(job.name) + '</strong>';
+        var actions = '';
+        if (running) {
+            var progress = job.duration_seconds ? ' (' + clock(job.position_seconds || 0) + ' of ' + clock(job.duration_seconds) + ')' : '';
+            text += sub((job.stage_message || 'Starting') + progress) + sub(job.now_playing);
+            actions = button('stop', 'Stop') + button('stop-off', 'Stop and turn TV off');
+        } else {
+            text += sub(repeats(job));
+            if (!job.enabled) text += sub('Turned off');
+            else if (job.next_run_timestamp) text += sub('Next: ' + when(job.next_run_timestamp) + (job.skip_next ? ' (one run skipped)' : ''));
+            else text += sub(job.status === 'completed' ? 'Finished' : job.status === 'failed' ? 'Failed' : 'Not planned');
+            text += sub(job.error_message || job.last_run_error, true);
+            actions = button('run', 'Play now');
+            if (!once) {
+                if (job.enabled) actions += button('skip', job.skip_next ? 'Undo skip' : 'Skip next');
+                actions += button('toggle', job.enabled ? 'Turn off' : 'Turn on');
+            }
+            actions += button('delete', 'Delete');
+        }
+        return row(job.id, text + sub(job.warning, true), actions);
+    }
+    function drawAll(jobs, history) {
+        drawPlaylists();
+        jobs.sort(function (a, b) {
+            return (b.status === 'running') - (a.status === 'running') || (a.next_run_timestamp || 1e12) - (b.next_run_timestamp || 1e12);
+        });
+        page.jobs = jobs;
+        draw('.ms-jobs', jobs.map(jobRow).join('') || '<p>Nothing scheduled.</p>');
+        draw('.ms-history', history.slice(0, 5).map(function (run) {
+            return row(run.id, '<strong>' + esc(run.job_name) + '</strong>' + sub(when(run.started_timestamp) + ' · ' + run.status) + sub(run.message, run.status === 'failed'));
+        }).join('') || '<p>Nothing has played yet.</p>');
+    }
+    function drawTv(tv) {
+        var on = tv.screen_on == null ? (tv.adb_reachable ? 'reachable' : 'not reachable') : tv.screen_on ? 'on' : 'in standby';
+        $('.ms-tv').textContent = 'TV: ' + on + (tv.now_playing ? ' · ' + tv.now_playing : '');
+    }
+
+    // --- Loading ---
+    function refresh() {
+        clearTimeout(timer);
+        return api('GET', 'health').catch(function (error) {
+            if (error.answer && error.answer.media_provider) return error.answer; // degraded, but usable
+            throw error;
+        }).then(function (answer) {
+            health = answer;
+            return Promise.all([health.media_provider === 'jellyfin' ? api('GET', 'playlists') : [], api('GET', 'schedule'), api('GET', 'history')]);
+        }).then(function (answers) {
+            playlists = answers[0];
+            fail(null);
+            $('.ms-content').hidden = false;
+            drawAll(answers[1], answers[2]);
+            api('GET', 'tv/status').then(drawTv, function () {});
+        }).catch(function (error) {
+            fail(error);
+            if (/address of the Media Scheduler/.test(error.message)) $('.ms-connection').open = true;
+        }).then(function () {
+            clearTimeout(timer);
+            var busy = (page.jobs || []).some(function (job) { return job.status === 'running'; });
+            if (visible) timer = setTimeout(refresh, busy ? 5000 : 20000);
+        });
+    }
+
+    // --- Actions ---
+    function localInput(date) {
+        return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    }
+    function openForm(card) {
+        var open = card.querySelector('form');
+        if (open) { open.remove(); return; }
+        var here = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        var note = health.timezone && health.timezone !== here ? ' (' + health.timezone + ' time)' : '';
+        var form = document.createElement('form');
+        form.className = 'ms-form';
+        form.innerHTML = '<label>Repeat<select name="type"><option value="once">Once</option><option value="daily">Every day</option><option value="custom_days">Chosen days</option></select></label>'
+            + '<label data-for="once">Date and time<input type="datetime-local" name="at" value="' + localInput(new Date(Date.now() + 10 * 60000)) + '"></label>'
+            + '<label data-for="repeat" hidden>Time' + esc(note) + '<input type="time" name="time" value="20:00"></label>'
+            + '<div data-for="days" class="ms-days" hidden>' + DAYS.map(function (d) { return '<label><input type="checkbox" name="day" value="' + d[0] + '"> ' + d[1] + '</label>'; }).join('') + '</div>'
+            + '<label><input type="checkbox" name="off" checked> Turn the TV off afterwards</label>'
+            + '<button is="emby-button" type="submit" class="raised button-submit emby-button"><span>Save</span></button>';
+        form.elements.type.addEventListener('change', function () {
+            var type = form.elements.type.value;
+            form.querySelector('[data-for=once]').hidden = type !== 'once';
+            form.querySelector('[data-for=repeat]').hidden = type === 'once';
+            form.querySelector('[data-for=days]').hidden = type !== 'custom_days';
+        });
+        form.addEventListener('submit', function (event) {
+            event.preventDefault();
+            save(card, form);
+        });
+        card.appendChild(form);
+    }
+    function save(card, form) {
+        var playlist = playlists.find(function (p) { return p.id === card.dataset.id; });
+        var type = form.elements.type.value;
+        var body = {
+            name: playlist.name, target_type: 'playlist', jellyfin_item_id: playlist.id, item_type: 'Playlist',
+            image_tag: playlist.image_tag, schedule_type: type, auto_turn_off: form.elements.off.checked
+        };
+        if (type === 'once') {
+            if (!form.elements.at.value) { fail(new Error('Pick a date and time')); return; }
+            body.scheduled_time = new Date(form.elements.at.value).toISOString();
+        } else {
+            body.time_of_day = form.elements.time.value;
+        }
+        if (type === 'custom_days') {
+            body.days_of_week = Array.from(form.querySelectorAll('[name=day]:checked')).map(function (i) { return i.value; }).join(',');
+            if (!body.days_of_week) { fail(new Error('Pick at least one day')); return; }
+        }
+        act(form.querySelector('[type=submit]'), function () {
+            return api('POST', 'schedule', body).then(function () {
+                form.remove();
+                Dashboard.alert('Scheduled "' + playlist.name + '"');
+            });
+        });
+    }
+    /** Runs one request with its button disabled, then shows the new state or the error. */
+    function act(control, request) {
+        if (control.disabled) return;
+        control.disabled = true;
+        request().then(refresh, fail).then(function () { control.disabled = false; });
+    }
+    var actions = {
+        play: function (id) { return api('POST', 'playlists/' + id + '/play-now', { auto_turn_off: true }); },
+        run: function (id) { return api('POST', 'schedule/' + id + '/run'); },
+        stop: function (id) { return api('POST', 'schedule/' + id + '/stop', { sleep_tv: false }); },
+        'stop-off': function (id) { return api('POST', 'schedule/' + id + '/stop', { sleep_tv: true }); },
+        skip: function (id, job) { return api('POST', 'schedule/' + id + '/skip-next', { skip: !job.skip_next }); },
+        toggle: function (id, job) { return api('POST', 'schedule/' + id + '/enabled', { enabled: !job.enabled }); },
+        'delete': function (id) { return api('DELETE', 'schedule/' + id); }
+    };
+    page.addEventListener('click', function (event) {
+        var control = event.target.closest('[data-action]');
+        if (!control) return;
+        var card = control.closest('[data-id]');
+        var action = control.dataset.action;
+        if (action === 'form') { openForm(card); return; }
+        var job = (page.jobs || []).find(function (j) { return j.id === card.dataset.id; });
+        if (action === 'delete' && !window.confirm('Delete the schedule "' + job.name + '"?')) return;
+        act(control, function () { return actions[action](card.dataset.id, job); });
+    });
+    $('.ms-connection form').addEventListener('submit', function (event) {
+        event.preventDefault();
+        act(event.target.querySelector('button'), function () {
+            return ApiClient.getPluginConfiguration(PLUGIN_ID).then(function (config) {
+                config.SchedulerUrl = event.target.elements.url.value.trim();
+                return ApiClient.updatePluginConfiguration(PLUGIN_ID, config);
+            });
+        });
+    });
+    page.addEventListener('pageshow', function () {
+        visible = true;
+        ApiClient.getPluginConfiguration(PLUGIN_ID).then(function (config) {
+            $('.ms-connection form').elements.url.value = config.SchedulerUrl || '';
+        });
+        refresh();
+    });
+    page.addEventListener('pagehide', function () {
+        visible = false;
+        clearTimeout(timer);
+    });
+})();
+</script>
+</div>

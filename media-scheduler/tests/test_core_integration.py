@@ -95,11 +95,9 @@ async def home(client, world, monkeypatch):
 
 
 async def test_scheduled_plex_playlist(client, world, home):
-    playlist = (await client.post("/api/playlists", json={"name": "Shabbat"})).json()
-    for item in ("101", "999", "102"):
-        await client.post(f"/api/playlists/{playlist['id']}/items", json={"jellyfin_item_id": item, "name": item})
-    checked = (await client.get(f"/api/playlists/{playlist['id']}?check=true")).json()
-    assert [item["available"] for item in checked["items"]] == [True, False, True]
+    home.plex.playlists = {"500": ["101", "999", "102"]}
+    playlist, = (await client.get("/api/playlists")).json()
+    assert (playlist["name"], playlist["items_count"], playlist["media_provider"]) == ("Playlist 500", 3, "plex")
 
     job = (await client.post("/api/schedule", json={
         "name": "Shabbat", "target_type": "playlist", "jellyfin_item_id": playlist["id"], "item_type": "Playlist",

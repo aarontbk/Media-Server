@@ -3,6 +3,7 @@ import asyncio
 import time
 import uuid
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -13,8 +14,8 @@ from sqlalchemy import select
 from app import database, main
 from app import scheduler as sched
 from app.config import CONFIG_JSON_PATH
-from app.media_provider import PlaybackState, ProviderError
-from app.models import JobRun, Playlist, PlaylistItem, ScheduledJob
+from app.media_provider import NotFoundError, PlaybackState, ProviderError
+from app.models import JobRun, ScheduledJob
 from app.tv_controller import TVPrepResult
 
 TZ = ZoneInfo("Asia/Jerusalem")
@@ -70,7 +71,7 @@ class FakeProvider:
         self.since = None  # Clock time playback last (re)started, None while not advancing
         self.state = "idle"
         self.plays_next = None  # (item id, runtime) the player continues with on its own
-        self.media = [{"id": f"m{i}", "name": f"Movie {i}", "type": "Movie"} for i in range(5)]
+        self.playlists = {}  # id -> {"name", "items"}
         self.candidates = []
 
     # --- Player simulation ---
@@ -119,6 +120,20 @@ class FakeProvider:
             raise ProviderError("Could not connect to Plex")
         return {i: self.library[i] for i in item_ids if i in self.library}
 
+    async def list_playlists(self):
+        if self.unreachable:
+            self.unreachable -= 1
+            raise ProviderError("Could not connect to Plex")
+        return [{
+            "id": key, "name": pl["name"], "items_count": len(pl["items"]), "image_tag": None,
+            "runtime_seconds": sum(self.library.get(i) or 0 for i in pl["items"]),
+        } for key, pl in self.playlists.items()]
+
+    async def get_playlist_items(self, playlist_id):
+        if playlist_id not in self.playlists:
+            raise NotFoundError("Plex no longer has this item")
+        return list(self.playlists[playlist_id]["items"])
+
     async def wait_for_tv_session(self, timeout=45.0, interval=2.5):
         self.calls.append(f"wait {timeout}")
         return self.session
@@ -143,18 +158,6 @@ class FakeProvider:
         if self.stops:
             self.quit()
         return self.stops
-
-    async def search_media(self, query=None, media_type="", category=None, genres=None, limit=5000):
-        self.calls.append(f"search {query}")
-        if isinstance(self.media, Exception):
-            raise self.media
-        return self.media
-
-    async def get_seasons(self, series_id):
-        raise ProviderError("Plex did not answer in time")
-
-    async def get_episodes(self, series_id, season_id):
-        return [{"id": "e1", "name": "Pilot"}]
 
     async def test_connection(self):
         return {"connected": True, "server_name": "Home", "version": "1", "users": [{"id": "u", "name": "Me"}]}
@@ -254,15 +257,10 @@ class World:
             await session.commit()
         return job
 
-    async def add_playlist(self, *item_ids, name="List"):
-        async with database.AsyncSessionLocal() as session:
-            playlist = Playlist(name=name)
-            playlist.items = [
-                PlaylistItem(jellyfin_item_id=i, name=i, order=n, runtime_minutes=60) for n, i in enumerate(item_ids)
-            ]
-            session.add(playlist)
-            await session.commit()
-        return playlist
+    def add_playlist(self, *item_ids, name="List"):
+        playlist_id = f"pl{len(self.provider.playlists)}"
+        self.provider.playlists[playlist_id] = {"name": name, "items": list(item_ids)}
+        return SimpleNamespace(id=playlist_id)
 
     async def job(self, job_id):
         async with database.AsyncSessionLocal() as session:
@@ -326,7 +324,7 @@ async def world(monkeypatch):
     for module in (sched, main):
         monkeypatch.setattr(module, "get_media_provider", fresh.get_media_provider)
         monkeypatch.setattr(module, "get_tv_controller", fresh.get_tv_controller)
-    for shared in (main._tv_status, main._tv_suggestion, main._search_results):
+    for shared in (main._tv_status, main._tv_suggestion):
         shared.clear()
     monkeypatch.setattr(sched, "TIMER_DB", f"timers-{uuid.uuid4().hex}.db")
     Path(CONFIG_JSON_PATH).unlink(missing_ok=True)

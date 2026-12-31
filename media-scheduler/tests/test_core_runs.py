@@ -6,7 +6,6 @@ from app import database
 from app import scheduler as sched
 from app.config import get_active_settings, save_active_settings
 from app.media_provider import PlaybackError, PlaybackState
-from app.models import PlaylistItem
 from app.tv_controller import TVPrepResult
 from test_core_support import HOUR, MINUTE, running, until, world  # noqa: F401
 
@@ -88,7 +87,7 @@ async def test_job_plays_from_its_own_library(world):
 # --- Items ---
 async def test_missing_playlist_items_are_skipped_with_a_warning(world):
     world.provider.library = {"a": 1000, "c": 1000}
-    playlist = await world.add_playlist("a", "gone", "c")
+    playlist = world.add_playlist("a", "gone", "c")
     job, run = await world.play(await world.add_job(target_type="playlist", jellyfin_item_id=playlist.id))
     assert "play a,c" in world.provider.calls
     assert job.status == "completed"
@@ -104,11 +103,11 @@ async def test_nothing_left_to_play_fails_without_waking_the_tv(world):
 
 
 async def test_empty_and_deleted_playlists(world):
-    empty = await world.add_playlist()
+    empty = world.add_playlist()
     job, _ = await world.play(await world.add_job(target_type="playlist", jellyfin_item_id=empty.id))
     assert job.error_message == "The playlist is empty"
     job, _ = await world.play(await world.add_job(target_type="playlist", jellyfin_item_id="nope"))
-    assert job.error_message == "The playlist no longer exists"
+    assert job.error_message == "The playlist no longer exists in Plex"
 
 
 async def test_several_items_without_a_playlist(world):
@@ -285,7 +284,7 @@ async def test_sleep_is_retried_then_reported(world):
 
 async def test_playlist_survives_gaps_between_items(world):
     world.provider.library = {"a": 1000, "b": 1000}
-    playlist = await world.add_playlist("a", "b")
+    playlist = world.add_playlist("a", "b")
 
     def gap():
         rest = world.provider.queue[1:]
@@ -473,14 +472,12 @@ async def test_jobs_left_running_by_older_versions_are_released(world):
     assert len(await world.runs(status="failed")) == 2
 
 
-async def test_deleted_items_order(world):
-    """Playlist order decides the queue, not insertion."""
+async def test_playlist_is_read_when_it_plays(world):
     world.provider.library = {"a": 100, "b": 100}
-    playlist = await world.add_playlist("a")
-    async with database.AsyncSessionLocal() as session:
-        session.add(PlaylistItem(playlist_id=playlist.id, jellyfin_item_id="b", name="b", order=-1))
-        await session.commit()
-    await world.play(await world.add_job(target_type="playlist", jellyfin_item_id=playlist.id))
+    playlist = world.add_playlist("a")
+    job = await world.add_job(target_type="playlist", jellyfin_item_id=playlist.id)
+    world.provider.playlists[playlist.id]["items"] = ["b", "a"]
+    await world.play(job)
     assert "play b,a" in world.provider.calls
 
 

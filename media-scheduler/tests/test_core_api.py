@@ -11,7 +11,6 @@ from sqlalchemy import select
 from app import database, main
 from app import scheduler as sched
 from app.media_provider import NotFoundError, PlaybackError, PlaybackState, ProviderError
-from app.models import PlaylistItem
 from test_core_support import HOUR, MINUTE, client, in_future, running, until, world  # noqa: F401
 
 
@@ -97,7 +96,7 @@ async def test_create_rejects_the_past_and_missing_playlists(client):
 
 async def test_create_warns_about_items_that_are_gone(client, world):
     assert "no longer in the Plex library" in (await create(client, jellyfin_item_id="gone"))["warning"]
-    playlist = await world.add_playlist("m1", "gone")
+    playlist = world.add_playlist("m1", "gone")
     job = await create(client, target_type="playlist", jellyfin_item_id=playlist.id)
     assert "1 of 2 items" in job["warning"]
     world.provider.unreachable = 1
@@ -331,68 +330,34 @@ async def test_play_now_returns_at_once(client, world):
 
 
 async def test_play_playlist_now(client, world):
-    playlist = await world.add_playlist("m1", "m1")
+    playlist = world.add_playlist("m1", "m1")
     url = f"/api/playlists/{playlist.id}/play-now"
     response = await client.post(url)
     assert response.status_code == 202
-    assert response.json()["turn_off_timestamp"] == pytest.approx(time.time() + 2 * HOUR, abs=10)
+    assert response.json()["turn_off_timestamp"] == pytest.approx(time.time() + 4 * HOUR, abs=10)
     await world.finish()
     assert world.tv.calls == ["prepare", "sleep"]
     assert (await client.post(url, json={"auto_turn_off": False, "audio_language": "heb"})).status_code == 202
     await world.finish()
     assert world.provider.tracks["audio_language"] == "heb" and world.tv.calls == ["prepare", "sleep", "prepare"]
     error(await client.post("/api/playlists/nope/play-now"), 404)
-    empty = await world.add_playlist()
+    empty = world.add_playlist()
     assert "empty" in error(await client.post(f"/api/playlists/{empty.id}/play-now"), 400)
 
 
 # --- Playlists ---
-async def test_playlist_editing(client, world):
-    playlist = (await client.post("/api/playlists", json={"name": " Kids "})).json()
-    assert (playlist["name"], playlist["items"]) == ("Kids", [])
-    url = f"/api/playlists/{playlist['id']}"
-    for item in ("a", "b", "c"):
-        body = {"jellyfin_item_id": item, "name": item, "item_type": "Episode", "runtime_minutes": 20}
-        playlist = (await client.post(f"{url}/items", json=body)).json()
-    a, b, c = (item["id"] for item in playlist["items"])
-    assert playlist["total_runtime_minutes"] == 60 and playlist["items"][0]["media_provider"] == "jellyfin"
-    playlist = (await client.post(f"{url}/reorder", json={"item_ids": [c, a]})).json()
-    assert [item["id"] for item in playlist["items"]] == [c, a, b]
-    playlist = (await client.delete(f"{url}/items/{c}")).json()
-    assert [(item["id"], item["order"]) for item in playlist["items"]] == [(a, 0), (b, 1)]
-    await client.post(f"{url}/items", json={"jellyfin_item_id": "d", "name": "d"})
-    playlist = (await client.put(url, json={"name": "Renamed"})).json()
-    assert [item["jellyfin_item_id"] for item in playlist["items"]] == ["a", "b", "d"]
-    assert (await client.get("/api/playlists")).json() == [playlist]
-    for kind in ("Series", "Season"):
-        body = {"jellyfin_item_id": "s", "name": "s", "item_type": kind}
-        assert "Pick an episode" in error(await client.post(f"{url}/items", json=body), 400)
-    error(await client.post("/api/playlists", json={"name": " "}), 422)
-    error(await client.get("/api/playlists/nope"), 404)
-
-
-async def test_playlist_availability(client, world):
-    playlist = await world.add_playlist("m1", "gone")
-    url = f"/api/playlists/{playlist.id}"
-    assert [i["available"] for i in (await client.get(url)).json()["items"]] == [None, None]
-    assert [i["available"] for i in (await client.get(f"{url}?check=true")).json()["items"]] == [True, False]
+async def test_playlists_come_from_the_active_server(client, world):
+    world.add_playlist("m1", "m1", name="Shabbat")
+    assert (await client.get("/api/playlists")).json() == [{
+        "id": "pl0", "name": "Shabbat", "items_count": 2, "total_runtime_minutes": 240, "image_tag": None,
+        "media_provider": "jellyfin",
+    }]
+    await client.post("/api/settings", json={"media_provider": "plex"})
+    assert (await client.get("/api/playlists")).json()[0]["media_provider"] == "plex"
+    assert world.configs[-1]["media_provider"] == "plex"
     world.provider.unreachable = 1
-    assert [i["available"] for i in (await client.get(f"{url}?check=true")).json()["items"]] == [None, None]
-
-
-async def test_deleting_playlists(client, world):
-    playlist = await world.add_playlist("m1", "m1")
-    url = f"/api/playlists/{playlist.id}"
-    job = await create(client, target_type="playlist", jellyfin_item_id=playlist.id, name="Shabbat")
-    await world.add_job(target_type="playlist", jellyfin_item_id=playlist.id, status="completed")
-    assert '"Shabbat"' in error(await client.delete(url), 409)
-    assert (await client.get(url)).status_code == 200
-    assert (await client.delete(f"{url}?force=true")).status_code == 204
-    assert job["id"] not in [j["id"] for j in (await client.get("/api/schedule")).json()]
-    assert await timer_ids() == set()
-    async with database.AsyncSessionLocal() as session:
-        assert (await session.execute(select(PlaylistItem))).all() == []
-    error(await client.delete(url), 404)
+    assert error(await client.get("/api/playlists"), 502) == "Could not connect to Plex"
+    assert (await client.post("/api/playlists", json={"name": "x"})).status_code == 405
 
 
 # --- Settings ---
@@ -561,29 +526,7 @@ async def test_samsung_endpoints(client, world):
     assert (await client.post("/api/tv/samsung/launch-app", json={"app_id": "x"})).status_code == 200
 
 
-# --- Library ---
-async def test_search_pages_share_one_query(client, world):
-    first = await client.get("/api/search?q=mo&limit=2")
-    assert (first.headers["x-total-count"], [m["id"] for m in first.json()]) == ("5", ["m0", "m1"])
-    rest = await client.get("/api/search?q=mo&limit=500&offset=2")
-    assert [m["id"] for m in rest.json()] == ["m2", "m3", "m4"]
-    assert world.provider.calls == ["search mo"]
-    assert len((await client.get("/api/media")).json()) == 5
-    error(await client.get("/api/search?limit=501"), 422)
-
-
-async def test_search_failures_are_not_remembered(client, world):
-    working, world.provider.media = world.provider.media, ProviderError("Could not connect to Plex")
-    assert error(await client.get("/api/search"), 502) == "Could not connect to Plex"
-    world.provider.media = working
-    assert (await client.get("/api/search")).status_code == 200
-
-
-async def test_seasons_and_episodes(client):
-    assert error(await client.get("/api/series/s/seasons"), 502) == "Plex did not answer in time"
-    assert (await client.get("/api/series/s/episodes?season_id=1")).json()[0]["name"] == "Pilot"
-
-
+# --- Images ---
 async def test_images(client, world, monkeypatch):
     replies = {
         "/ok": httpx.Response(200, content=b"png", headers={"content-type": "image/png"}),
@@ -624,7 +567,7 @@ async def test_health(client, world, caplog):
     await create(client)
     response = await client.get("/api/health")
     health = response.json()
-    assert (response.status_code, health["status"], health["version"]) == (200, "ok", "1.3.0")
+    assert (response.status_code, health["status"], health["version"]) == (200, "ok", "1.4.0")
     assert (health["scheduler_running"], health["database_ok"], health["timezone"]) == (True, True, "Asia/Jerusalem")
     assert (health["scheduled_jobs"], health["active_job_id"], health["detail"]) == (1, None, None)
     assert health["server_timestamp"] == pytest.approx(time.time(), abs=5)

@@ -1,6 +1,6 @@
 """
 Plex Media Server client implementing BaseMediaProvider.
-Supports library browsing, session discovery, and remote playback via Plex Companion Protocol.
+Supports playlists, session discovery, and remote playback via Plex Companion Protocol.
 """
 import asyncio
 import html
@@ -50,14 +50,13 @@ _UNIDENTIFIED_PLAYER = "tv-plex-player"
 # controller. Clients are created per request, so the count is shared and starts at the clock.
 _command_ids = itertools.count(int(time.time()))
 
-_SECTION_TYPES = {"movie": ("movie", 1), "series": ("show", 2), "show": ("show", 2)}
-
 _RATING_KEY = re.compile(r"[0-9]+")
-_ARTWORK_PATH = re.compile(r"/library/(?:metadata|collections)/[0-9]+/(?:thumb|art|banner|poster)(?:/[0-9]+)?")
+_ARTWORK_PATH = re.compile(r"/playlists/[0-9]+/composite/[0-9]+|/library/(?:metadata|collections)/[0-9]+/(?:thumb|art|banner|poster)(?:/[0-9]+)?")
 _PLAYER_IDENTITY = re.compile(r'\b(machineIdentifier|title|product|deviceClass)"?\s*[=:]\s*"([^"]*)"')
 _COMPANION_ERROR = re.compile(r'<Response\b[^>]*\bcode="([45]\d\d)"')
 
 _PAGE_SIZE = 200
+_MAX_ITEMS = 5000
 _STATE_RANK = {"playing": 3, "buffering": 2, "paused": 1}
 
 
@@ -70,11 +69,6 @@ def _seconds(milliseconds) -> int | None:
         return int(milliseconds) // 1000
     except (TypeError, ValueError):
         return None
-
-
-def _minutes(milliseconds) -> int | None:
-    seconds = _seconds(milliseconds)
-    return seconds // 60 if seconds else None
 
 
 def _player_state(item: dict) -> str:
@@ -152,7 +146,7 @@ class PlexClient(HTTPMediaProvider):
         return container.get("token") or self.token
 
     # -------------------------------------------------------------------------
-    # Media search
+    # Requests
     # -------------------------------------------------------------------------
     async def _get_library_sections(self) -> list[dict]:
         """Fetch all library sections from Plex."""
@@ -180,119 +174,27 @@ class PlexClient(HTTPMediaProvider):
                 break
         return items
 
-    async def _genre_keys(self, section_key: str, wanted: set[str]) -> str:
-        """Comma-separated ids of the genres with these names: PMS filters by id."""
-        container = await self._container(f"/library/sections/{section_key}/genre")
-        return ",".join(
-            str(d["key"]) for d in _entries(container, "Directory")
-            if d.get("key") and (d.get("title") or "").strip().lower() in wanted
-        )
-
-    async def search_media(
-        self,
-        query: str | None = None,
-        media_type: str = "Movie,Series",
-        category: str | None = None,
-        genres: str | None = None,
-        limit: int = 5000,
-    ) -> list[dict]:
-        """All matching items, sorted by name. Category 'anime' means an Anime library or the Anime genre."""
-        query = (query or "").strip()
-        anime = (category or "").strip().lower() == "anime"
-        requested = [t.strip().lower() for t in (media_type or "").split(",")]
-        types = dict(_SECTION_TYPES[t] for t in requested if t in _SECTION_TYPES)
-        wanted_genres = {g.strip().lower() for g in re.split(r"[,|]", genres or "") if g.strip()}
-        results: dict[str, dict] = {}
-        unfiltered: set[str] = set()  # Sections where a match needs no genre
-
-        for section in await self._get_library_sections():
-            if section["type"] not in types:
-                continue
-            params: dict = {"type": types[section["type"]], "sort": "titleSort"}
-            if query:
-                params["title"] = query
-            section_genres = wanted_genres
-            if anime and not section_genres and "anime" not in section["title"].lower():
-                section_genres = {"anime"}
-            if section_genres:
-                params["genre"] = await self._genre_keys(section["key"], section_genres)
-                if not params["genre"]:
-                    continue
-            else:
-                unfiltered.add(section["key"])
-            for item in await self._get_all(f"/library/sections/{section['key']}/all", params, limit):
-                self._add_item(item, results, anime)
-
-        if query and unfiltered:
-            # The title filter is a plain substring; Plex's own search also finds
-            # "Spider-Man" for "spider man", and films by actor.
-            for item in await self._hub_matches(query, types):
-                if str(item.get("librarySectionID")) in unfiltered:
-                    self._add_item(item, results, anime)
-
-        return sorted(results.values(), key=lambda item: item["name"].casefold())[:limit]
-
-    async def _hub_matches(self, query: str, types: dict[str, int]) -> list[dict]:
-        try:
-            container = await self._container("/hubs/search", {"query": query, "limit": 100})
-        except ProviderError as e:
-            logger.warning(f"Plex: Search hubs unavailable, using title matches only: {e}")
-            return []
-        return [item for hub in _entries(container, "Hub") if hub.get("type") in types for item in _entries(hub)]
-
-    @staticmethod
-    def _add_item(item: dict, results: dict[str, dict], anime: bool) -> None:
-        """Parse a Plex metadata item into our standard format."""
-        key = str(item.get("ratingKey") or "")
-        if not key or key in results or item.get("type") not in ("movie", "show"):
-            return
-        genres = [g["tag"] for g in _entries(item, "Genre") if g.get("tag")]
-        if anime and "Anime" not in genres:
-            genres.insert(0, "Anime")
-        results[key] = {
-            "id": key,
-            "name": item.get("title") or "Unknown",
-            "type": "Movie" if item["type"] == "movie" else "Series",
-            "year": item.get("year"),
-            "overview": (item.get("summary") or "")[:250],
-            "runtime_minutes": _minutes(item.get("duration")),
-            "image_tag": item.get("thumb"),  # Plex uses thumb path, not a tag hash
-            "genres": genres,
-        }
-
     # -------------------------------------------------------------------------
-    # Seasons / Episodes
+    # Playlists
     # -------------------------------------------------------------------------
-    async def _get_children(self, item_id: str, kind: str) -> list[dict]:
-        if not _RATING_KEY.fullmatch(item_id):
-            raise NotFoundError("This item does not belong to the Plex library")
-        container = await self._container(f"/library/metadata/{item_id}/children", timeout=15)
-        return [c for c in _entries(container) if c.get("type") == kind and c.get("ratingKey")]
-
-    async def get_seasons(self, series_id: str) -> list[dict]:
-        return [
+    async def list_playlists(self) -> list[dict]:
+        playlists = await self._get_all("/playlists", {"playlistType": "video"}, _MAX_ITEMS)
+        return sorted((
             {
-                "id": str(item["ratingKey"]),
-                "name": item.get("title") or f"Season {item.get('index', '?')}",
-                "season_number": item.get("index"),
-                "image_tag": item.get("thumb"),
+                "id": str(p["ratingKey"]),
+                "name": p.get("title") or "Unnamed playlist",
+                "items_count": int(p.get("leafCount") or 0),
+                "runtime_seconds": _seconds(p.get("duration")),
+                "image_tag": p.get("composite"),
             }
-            for item in await self._get_children(series_id, "season")
-        ]
+            for p in playlists if p.get("ratingKey")
+        ), key=lambda p: p["name"].casefold())
 
-    async def get_episodes(self, series_id: str, season_id: str) -> list[dict]:
-        return [
-            {
-                "id": str(item["ratingKey"]),
-                "name": item.get("title") or f"Episode {item.get('index', '?')}",
-                "season_number": item.get("parentIndex"),
-                "episode_number": item.get("index"),
-                "overview": (item.get("summary") or "")[:250],
-                "runtime_minutes": _minutes(item.get("duration")),
-                "image_tag": item.get("thumb"),
-            }
-            for item in await self._get_children(season_id, "episode")
-        ]
+    async def get_playlist_items(self, playlist_id: str) -> list[str]:
+        if not _RATING_KEY.fullmatch(playlist_id):
+            raise NotFoundError("This playlist does not belong to Plex")
+        items = await self._get_all(f"/playlists/{playlist_id}/items", {}, _MAX_ITEMS)
+        return [str(item["ratingKey"]) for item in items if item.get("ratingKey")]
 
     async def _lookup_items(self, item_ids: list[str]) -> dict[str, dict]:
         """

@@ -30,8 +30,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 
 from app.config import get_active_settings, get_data_dir, get_db_url, get_timezone, save_active_settings
 from app.database import AsyncSessionLocal, enable_sqlite_pragmas
-from app.media_provider import BaseMediaProvider, PlaybackState, ProviderError
-from app.models import JobRun, Playlist, PlaylistItem, ScheduledJob
+from app.media_provider import BaseMediaProvider, NotFoundError, PlaybackState, ProviderError
+from app.models import JobRun, ScheduledJob
 from app.provider_factory import get_media_provider, get_tv_controller
 from app.schemas import WEEKDAYS, normalise_days, normalise_time_of_day
 from app.tv_controller import BaseTVController, TVPrepResult
@@ -91,6 +91,10 @@ class RunError(Exception):
 
 class UnplayableError(RunError):
     """Playback cannot start and trying again would not help."""
+
+
+class PlaylistGoneError(UnplayableError):
+    """The playlist was deleted from the media server."""
 
 
 class JobNotFoundError(Exception):
@@ -441,26 +445,21 @@ async def _read_settings() -> dict:
         return await get_active_settings(session)
 
 
-@uninterrupted
-async def _read_item_ids(job: ScheduledJob) -> list[str]:
-    async with AsyncSessionLocal() as session:
-        return await get_item_ids(session, job)
-
-
-async def get_item_ids(session: AsyncSession, job: ScheduledJob) -> list[str]:
-    """Library IDs a job plays, in order. Raises UnplayableError if there are none."""
+async def get_item_ids(provider: BaseMediaProvider, job: ScheduledJob) -> list[str]:
+    """
+    Library IDs a job plays, in order. A playlist is read from the media server each time,
+    so changes made there apply. Raises UnplayableError if there is nothing to play.
+    """
     if job.target_type != "playlist":
         return json.loads(job.item_ids) if job.item_ids else [job.jellyfin_item_id]
-    if await session.get(Playlist, job.jellyfin_item_id) is None:
-        raise UnplayableError("The playlist no longer exists")
-    ids = (await session.execute(
-        select(PlaylistItem.jellyfin_item_id)
-        .where(PlaylistItem.playlist_id == job.jellyfin_item_id)
-        .order_by(PlaylistItem.order.asc())
-    )).scalars().all()
+    reading = provider.get_playlist_items(job.jellyfin_item_id)
+    try:
+        ids = await _bounded(reading, 60, f"Reading the {provider.name} playlist")
+    except NotFoundError:
+        raise PlaylistGoneError(f"The playlist no longer exists in {provider.name}") from None
     if not ids:
         raise UnplayableError("The playlist is empty")
-    return list(ids)
+    return ids
 
 
 async def find_items(provider: BaseMediaProvider, item_ids: list[str]) -> tuple[list[QueueItem], str | None]:
@@ -621,7 +620,7 @@ class PlaybackRun:
         await self._confirm_playback()
 
     async def _resolve_items(self) -> None:
-        self.items, warning = await find_items(self.provider, await _read_item_ids(self.job))
+        self.items, warning = await find_items(self.provider, await get_item_ids(self.provider, self.job))
         if warning:
             self._warn(warning)
 
